@@ -36,6 +36,7 @@ class SearchTests(unittest.IsolatedAsyncioTestCase):
         )
         self.source.async_get_runtime = lambda hass: SimpleNamespace(
             async_search=self.catalog,
+            status=self.client.status,
             async_prepare_library=self.client.prepare_library,
             async_library_search=self.client.library_search,
         )

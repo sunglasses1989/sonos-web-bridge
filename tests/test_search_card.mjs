@@ -60,3 +60,12 @@ test('blank search resets and does not call server',async()=>{
   let calls=0;const s=new SearchSession(()=>{calls++;return Promise.resolve({result:[]});},()=>{});
   await s.search(' ');assert.equal(calls,0);assert.equal(s.query,'');assert.deepEqual(s.results,[]);
 });
+
+test('catalog-only search skips Apple-specific personal library request', async()=>{
+  const messages=[];
+  const session=new SearchSession(msg=>{messages.push(msg);return Promise.resolve({result:[track('a')]});},()=>{});
+  await session.search('test',false);
+  assert.deepEqual(messages,[searchRequest('test')]);
+  assert.equal(session.following,false);
+  assert.deepEqual(session.results,[track('a')]);
+});

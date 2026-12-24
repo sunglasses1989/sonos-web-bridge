@@ -92,6 +92,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.http.register_view(SonosWebBridgeIconView())
     hass.http.register_view(SonosWebBridgeAppleMusicLogoView())
     hass.http.register_view(SonosWebBridgeStaticImageView())
+    hass.http.register_view(SonosWebBridgeSearchCardView())
     return True
 
 
@@ -398,6 +399,20 @@ class SonosWebBridgeStaticImageView(HomeAssistantView):
         if not path.is_file():
             raise web.HTTPNotFound()
         return web.FileResponse(path, headers={"Cache-Control": "public, max-age=86400"})
+
+
+class SonosWebBridgeSearchCardView(HomeAssistantView):
+    """Serve only the bundled, credential-free Lovelace JavaScript module."""
+
+    requires_auth = False  # Static module loaded by the frontend; data APIs stay authenticated.
+    url = "/api/sonos_web_bridge/search-card.js"
+    name = "api:sonos_web_bridge:search_card"
+
+    async def get(self, request: web.Request) -> web.FileResponse:
+        return web.FileResponse(
+            _STATIC_DIR / "sonos-search-card.js",
+            headers={"Content-Type": "application/javascript", "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"},
+        )
 
 
 class SonosWebBridgeLoginView(_BaseView):

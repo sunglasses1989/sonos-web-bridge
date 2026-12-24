@@ -1,12 +1,17 @@
 {
   "domain": "sonos_web_bridge",
   "name": "Sonos Web Bridge",
-  "codeowners": ["@MephistoJB"],
+  "codeowners": [
+    "@MephistoJB"
+  ],
   "config_flow": true,
-  "dependencies": ["http", "media_source"],
-  "documentation": "https://github.com/MephistoJB/sonos-web-bridge",
+  "dependencies": [
+    "http",
+    "media_source"
+  ],
+  "documentation": "https://github.com/sunglasses1989/sonos-web-bridge",
   "iot_class": "cloud_polling",
-  "issue_tracker": "https://github.com/MephistoJB/sonos-web-bridge/issues",
+  "issue_tracker": "https://github.com/sunglasses1989/sonos-web-bridge/issues",
   "requirements": [],
-  "version": "0.2.22"
+  "version": "0.3.0"
 }

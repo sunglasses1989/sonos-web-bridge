@@ -6,3 +6,6 @@ __pycache__/
 *.pyc
 .sonos-web-session/
 
+node_modules/
+playwright-report/
+test-results/

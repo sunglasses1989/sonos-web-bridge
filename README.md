@@ -1,6 +1,6 @@
 # Sonos Web Bridge
 
-[![Open your Home Assistant instance and open this repository inside HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=MephistoJB&repository=sonos-web-bridge&category=integration)
+[![Open your Home Assistant instance and open this repository inside HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=sunglasses1989&repository=sonos-web-bridge&category=integration)
 
 Sonos Web Bridge is a Home Assistant custom integration that exposes Apple Music content through the Sonos Web API used by `play.sonos.com`.
 
@@ -26,6 +26,30 @@ Not supported today:
 - Playback on non-Sonos players such as the Home Assistant web browser player.
 - Direct Apple Music API or MusicKit access.
 - Multi-factor or interactive Sonos login flows that cannot be completed by the browserless Okta flow.
+
+This fork is based on [MephistoJB/sonos-web-bridge](https://github.com/MephistoJB/sonos-web-bridge).
+
+## Embedded dashboard search (v0.3.0)
+
+The new `custom:sonos-web-bridge-search-card` displays search results, filters,
+folder navigation, and Sonos speaker selection directly in an existing Lovelace
+dashboard. It reuses the existing Apple Music catalog and personal library search
+without opening the native media browser dialog. Track playback is routed through
+the existing Home Assistant media source. Other providers, including YouTube Music,
+are not yet supported by the bridge.
+
+Register `/api/sonos_web_bridge/search-card.js?v=0.3.0` as a JavaScript module
+resource and add a manual dashboard card:
+
+```yaml
+type: custom:sonos-web-bridge-search-card
+entities:
+  - media_player.living_room_sonos
+```
+
+See [DASHBOARD.md](DASHBOARD.md) for a frontend-only test with v0.2.22,
+installation, update, rollback and live acceptance checks. The card is experimental
+until tested on a real Home Assistant and Sonos installation.
 
 ## Installation
 

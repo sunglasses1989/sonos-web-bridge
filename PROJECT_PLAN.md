@@ -6,7 +6,16 @@ Build a Home Assistant compatible bridge that exposes the Apple Music account re
 
 The bridge must not use MusicKit, the Apple Music API, Music Assistant, Sonos favorites, or iframes.
 
-## Current Milestone
+## v0.3.0 milestone — December 24, 2026
+
+- Confirmed target: an inline, embeddable Lovelace card in the existing dashboard.
+- Added `custom:sonos-web-bridge-search-card` with catalog and incremental personal-library search, filters, inline folder navigation and selection of native Sonos player entities.
+- Only the fixed static JavaScript module is served by a new view. Existing media source, authentication and playback behavior remain unchanged.
+- The existing implementation supports Apple Music only. YouTube Music requires independent discovery and playback validation and is not claimed as supported.
+- 39 Python + 8 JavaScript unit tests pass. Chromium test included but blocked in the development environment. Live acceptance remains outstanding. Release is maintained at https://github.com/sunglasses1989/sonos-web-bridge.
+- Installation, rollout, and rollback: [DASHBOARD.md](DASHBOARD.md). Release status: [CHANGELOG.md](CHANGELOG.md).
+
+## Prior milestone (v0.2.x)
 
 - Public GitHub repository: `MephistoJB/sonos-web-bridge`
 - HACS custom integration layout
@@ -39,7 +48,7 @@ The bridge must not use MusicKit, the Apple Music API, Music Assistant, Sonos fa
 - Search returns playable Apple Music tracks through Sonos.
 - Home Assistant Media Browser exposes the Sonos source and the Apple Music root.
 
-## Next Milestone
+## Prior next-milestone notes (historical)
 
 Wire the custom Sonos card to this bridge:
 
@@ -52,7 +61,7 @@ Wire the custom Sonos card to this bridge:
 - Search via `/api/sonos_web_bridge/search`.
 - Keep credentials and cookies out of Lovelace config and browser storage.
 
-## Playback Strategy
+## Prior playback strategy (historical)
 
 The bridge currently returns Sonos content objects with `ACTION_PLAY`. The next task is to verify the cleanest playback path:
 

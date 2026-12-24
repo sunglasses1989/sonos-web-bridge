@@ -1,6 +1,8 @@
 # Sonos Web Bridge
 
-> **v0.3.1 — YouTube Music search and album browse:** This version recognises a registered YouTube Music account, searches its catalog and opens albums inside the dashboard. The observed Sonos Web search and catalog metadata endpoints returned HTTP 200. Playback and personal library support for YouTube Music are not yet enabled; the Home Assistant live acceptance test remains outstanding. Existing Apple Music features remain supported. See [YOUTUBE_MUSIC_STATUS.md](YOUTUBE_MUSIC_STATUS.md).
+> **v0.3.2 — Dashboard REST compatibility:** Fixes the dashboard error `unknown_command` by using authenticated REST search and browse endpoints rather than Home Assistant media-source search WebSocket commands. v0.3.1 was verified live to connect to YouTube Music and return album metadata through the direct REST API; v0.3.2 live dashboard validation is pending.
+
+> **v0.3.1 — YouTube Music search and album browse:** This version recognises a registered YouTube Music account, searches its catalog and opens albums inside the dashboard. The observed Sonos Web search and catalog metadata endpoints returned HTTP 200. Playback and personal library support for YouTube Music are not yet enabled; the Home Assistant dashboard acceptance test remains outstanding. Existing Apple Music features remain supported. See [YOUTUBE_MUSIC_STATUS.md](YOUTUBE_MUSIC_STATUS.md).
 
 [![Open your Home Assistant instance and open this repository inside HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=sunglasses1989&repository=sonos-web-bridge&category=integration)
 
@@ -40,7 +42,7 @@ dashboard. It reuses the existing Apple Music catalog and personal library searc
 without opening the native media browser dialog. Track playback is routed through
 the existing Home Assistant media source for Apple Music. Starting with v0.3.1, YouTube Music catalog search and album navigation use the same embeddable card; playback is not enabled for that provider.
 
-Register `/api/sonos_web_bridge/search-card.js?v=0.3.1` as a JavaScript module
+Register `/api/sonos_web_bridge/search-card.js?v=0.3.2` as a JavaScript module
 resource and add a manual dashboard card:
 
 ```yaml
@@ -142,10 +144,10 @@ items already indexed. An empty catalog result waits for the current batch so a 
 match can still be found. The standard HA browser displays a single response per search.
 Re-running a query can reveal later additions.
 
-Clients supporting incremental display can use the existing authenticated HA WebSocket.
-Send `media_source/search_media` for `media-source://sonos_web_bridge/apple_music`.
-Display the result immediately. For the same query, send one more
-`media_source/search_media` request for `media-source://sonos_web_bridge/apple_music/library_search`.
+Dashboard clients use authenticated REST endpoints from v0.3.2 onward:
+`GET /api/sonos_web_bridge/card/search?q=<query>&personal=0`, returning normalized `result` rows.
+Display the result immediately. For Apple Music only, send another request with `personal=1`.
+Folder navigation uses `GET /api/sonos_web_bridge/card/browse?media_id=<encoded ID>`, returning title and children.
 This second call waits for the current batch and returns personal matches only. Append unseen
 media IDs in order, preserving the original media type and selection. Discard replies for
 superseded searches. The follow-up starts no additional scan or catalog request.

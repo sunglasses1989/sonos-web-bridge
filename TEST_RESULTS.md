@@ -1,8 +1,9 @@
-# Tests v0.3.1 (24.12.2026)
+# Tests v0.3.2 (24.12.2026)
 
-- python -m unittest discover -s tests -q: 46 passed
-- node --test tests/test_search_card.mjs: 9 passed
-- node --check tools/diagnose-youtube-music.js: passed
-- Live Sonos Web in user's existing session: two registered services with YouTube Music; per-service search returned album metadata; native household search returned HTTP 200; native catalog resources returned HTTP 200 and 10 entries. Only structural metadata was shared.
-- Local Python and JS tests use synthetic provider payloads; no actual credentials or account IDs are included.
-- v0.3.1 Home Assistant login/search/browse live acceptance pending. YouTube Music playback, personal library and unverified artist/playlist browsing disabled.
+- python -m unittest discover -s tests -q: 51 passed
+- node --test tests/test_search_card.mjs: 10 passed
+- node --check tests/test_search_card_browser.cjs: passed
+- New regression tests: normalized YouTube Music album search and browse, Apple Music library handling, validation, authenticated view declarations, sanitized error logs, REST transport without WebSocket.
+- Live v0.3.1: connected to YouTube Music; direct HA REST search with count=3/48 returned 3/10 album results. Dashboard WebSocket request failed with unknown_command.
+- v0.3.2 live HA dashboard acceptance pending. Chromium integration test updated but not executed (browser binary unavailable).
+- Tests use synthetic metadata. No actual credentials or account IDs are included. YouTube Music playback, personal library and unverified artist/playlist browsing remain disabled.

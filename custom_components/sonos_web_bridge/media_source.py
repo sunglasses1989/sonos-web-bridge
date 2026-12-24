@@ -20,6 +20,12 @@ from . import async_get_runtime
 from .const import DOMAIN
 
 APPLE_MUSIC = "apple_music"
+YOUTUBE_MUSIC = "youtube_music"
+MUSIC = "music"
+MUSIC_LIBRARY_SEARCH = "music/library_search"
+YOUTUBE_CATALOG = "youtube_music/catalog"
+YOUTUBE_TRACK = "youtube_music/track"
+YOUTUBE_PAGE_SIZE = 100
 LIBRARY = "apple_music/library"
 LIBRARY_SEARCH = "apple_music/library_search"
 RESOURCE = "apple_music/library/resource"
@@ -76,10 +82,16 @@ class SonosWebBridgeMediaSource(MediaSource):
         identifier = item.identifier or ""
         if not identifier:
             return self._root()
-        if identifier == APPLE_MUSIC:
+        if identifier in (APPLE_MUSIC, YOUTUBE_MUSIC, MUSIC):
+            if self._provider() == YOUTUBE_MUSIC:
+                return self._youtube_music()
             return await self._apple_music()
         if identifier == LIBRARY:
+            if self._provider() != APPLE_MUSIC:
+                raise BrowseError("Personal Apple Music library is not available for this provider")
             return self._library()
+        if identifier.startswith(YOUTUBE_CATALOG + "/"):
+            return await self._youtube_catalog_folder(identifier)
         if identifier.startswith(RESOURCE):
             return await self._resource_folder(identifier)
         if identifier.startswith(SEARCH):
@@ -88,10 +100,15 @@ class SonosWebBridgeMediaSource(MediaSource):
 
     async def async_search_media(self, item: MediaSourceItem, query: SearchMediaQuery) -> SearchMedia:
         """Search Apple Music content through Sonos."""
-        return SearchMedia(result=await self._search_items(query.search_query, item.identifier == LIBRARY_SEARCH))
+        return SearchMedia(result=await self._search_items(query.search_query, item.identifier in (LIBRARY_SEARCH, MUSIC_LIBRARY_SEARCH)))
 
     async def _search_items(self, query: str, library_only: bool = False) -> list[BrowseMedia]:
         runtime = async_get_runtime(self.hass)
+        provider = self._provider(runtime)
+        if provider == YOUTUBE_MUSIC:
+            if library_only:
+                return []
+            return _search_result_items(await runtime.async_search(query, PAGE_SIZE), provider)
         if library_only:
             # One optional follow-up per search. No new scan or catalog request.
             library = await runtime.async_library_search(query, PAGE_SIZE)
@@ -112,7 +129,22 @@ class SonosWebBridgeMediaSource(MediaSource):
         runtime = async_get_runtime(self.hass)
         return PlayMedia(await runtime.async_resolve_playback_uri(identifier), "audio/aac")
 
+    def _provider(self, runtime=None) -> str:
+        runtime = runtime or async_get_runtime(self.hass)
+        return YOUTUBE_MUSIC if runtime.status().get("provider") == YOUTUBE_MUSIC else APPLE_MUSIC
+
+    def _youtube_music(self) -> BrowseMediaSource:
+        # The catalogue search is independent of Apple-specific browse folders.
+        return BrowseMediaSource(
+            domain=DOMAIN, identifier=YOUTUBE_MUSIC, media_class=MediaClass.APP,
+            media_content_type=MediaType.MUSIC, title="YouTube Music",
+            can_play=False, can_expand=True, can_search=True,
+            search_media_classes=[MediaClass.TRACK, MediaClass.ARTIST, MediaClass.ALBUM, MediaClass.PLAYLIST],
+            children_media_class=MediaClass.DIRECTORY, children=[], thumbnail=SONOS_THUMBNAIL,
+        )
+
     def _root(self) -> BrowseMediaSource:
+        provider = self._provider()
         return BrowseMediaSource(
             domain=DOMAIN,
             identifier=None,
@@ -127,15 +159,15 @@ class SonosWebBridgeMediaSource(MediaSource):
             children=[
                 BrowseMediaSource(
                     domain=DOMAIN,
-                    identifier=APPLE_MUSIC,
+                    identifier=provider,
                     media_class=MediaClass.APP,
                     media_content_type=MediaType.MUSIC,
-                    title="Apple Music",
+                    title="YouTube Music" if provider == YOUTUBE_MUSIC else "Apple Music",
                     can_play=False,
                     can_expand=True,
                     can_search=True,
                     search_media_classes=[MediaClass.TRACK, MediaClass.ARTIST, MediaClass.ALBUM, MediaClass.PLAYLIST],
-                    thumbnail=APPLE_MUSIC_THUMBNAIL,
+                    thumbnail=SONOS_THUMBNAIL if provider == YOUTUBE_MUSIC else APPLE_MUSIC_THUMBNAIL,
                 )
             ],
             thumbnail=SONOS_THUMBNAIL,
@@ -231,6 +263,25 @@ class SonosWebBridgeMediaSource(MediaSource):
             thumbnail=APPLE_MUSIC_THUMBNAIL,
         )
 
+    async def _youtube_catalog_folder(self, identifier: str) -> BrowseMediaSource:
+        """Browse an album using the verified YouTube Music catalog route."""
+        runtime = async_get_runtime(self.hass)
+        if self._provider(runtime) != YOUTUBE_MUSIC:
+            raise BrowseError("YouTube Music is not the selected service")
+        encoded = identifier.removeprefix(YOUTUBE_CATALOG + "/").partition("?")[0]
+        object_id = unquote(encoded)
+        label = _label_from_identifier(identifier)
+        payload = await runtime.async_catalog_resources(object_id, YOUTUBE_PAGE_SIZE)
+        resources, _total = _resources_from_payload(payload)
+        items = [_resource_item(resource, YOUTUBE_MUSIC) for resource in resources if isinstance(resource, dict)]
+        return BrowseMediaSource(
+            domain=DOMAIN, identifier=identifier, media_class=MediaClass.DIRECTORY,
+            media_content_type=MediaType.MUSIC, title=label or "YouTube Music",
+            can_play=False, can_expand=True, can_search=True,
+            search_media_classes=[MediaClass.TRACK, MediaClass.ALBUM, MediaClass.ARTIST, MediaClass.PLAYLIST],
+            children_media_class=_children_media_class(items), children=items, thumbnail=SONOS_THUMBNAIL,
+        )
+
     async def _search_folder(self, identifier: str) -> BrowseMediaSource:
         query = unquote(identifier.removeprefix(f"{SEARCH}/"))
         items = await self._search_items(query)
@@ -283,21 +334,30 @@ def _next_page_item(object_id: str, offset: int, label: str) -> BrowseMediaSourc
     )
 
 
-def _resource_item(item: dict[str, Any]) -> BrowseMediaSource:
+def _resource_item(item: dict[str, Any], provider: str = APPLE_MUSIC, category=None) -> BrowseMediaSource:
     object_id = _object_id(item)
-    media_class = _media_class(item)
-    can_expand = media_class != MediaClass.TRACK and bool(object_id)
-    title = _display_title(_title(item))
+    media_class = category if provider == YOUTUBE_MUSIC and category is not None else _media_class(item)
+    apple = provider == APPLE_MUSIC
+    # Verified YouTube Music route browses albums. Tracks remain metadata-only
+    # until a provider-specific, authorised playback mapping has been validated.
+    can_expand = bool(object_id) and (media_class != MediaClass.TRACK if apple else media_class == MediaClass.ALBUM)
+    title = _display_title(_title(item)) if apple else _title(item)
     playable_id = object_id or str(item.get("id") or title)
+    if apple:
+        identifier = _resource_identifier(object_id, 0, title) if can_expand else f"track/{quote(playable_id, safe='')}"
+    elif can_expand:
+        identifier = f"{YOUTUBE_CATALOG}/{quote(object_id, safe='')}?{urlencode({'label': title})}"
+    else:
+        identifier = f"{YOUTUBE_TRACK}/{quote(playable_id, safe='')}"
     return BrowseMediaSource(
         domain=DOMAIN,
-        identifier=_resource_identifier(object_id, 0, title) if can_expand else f"track/{quote(playable_id, safe='')}",
+        identifier=identifier,
         media_class=media_class,
         media_content_type="audio/aac" if media_class == MediaClass.TRACK else MediaType.MUSIC,
         title=title,
-        can_play=media_class == MediaClass.TRACK,
+        can_play=apple and media_class == MediaClass.TRACK,
         can_expand=can_expand,
-        thumbnail=_thumbnail(item) or (_category_thumbnail(title) if can_expand else None),
+        thumbnail=_thumbnail(item) or ((_category_thumbnail(title) if apple else SONOS_THUMBNAIL) if can_expand else None),
     )
 
 
@@ -314,13 +374,15 @@ def _merge_results(hits: list[BrowseMedia], library: dict[str, Any]) -> list[Bro
     return unique
 
 
-def _search_result_items(payload: dict[str, Any]) -> list[BrowseMedia]:
-    items: list[dict[str, Any]] = []
-    for key in ("TRACKS", "ALBUMS", "ARTISTS", "PLAYLISTS"):
-        resources = payload.get(key, {}).get("resources", [])
+def _search_result_items(payload: dict[str, Any], provider: str = APPLE_MUSIC) -> list[BrowseMedia]:
+    items: list[BrowseMedia] = []
+    classes = {"TRACKS": MediaClass.TRACK, "ALBUMS": MediaClass.ALBUM, "ARTISTS": MediaClass.ARTIST, "PLAYLISTS": MediaClass.PLAYLIST}
+    for key, media_class in classes.items():
+        category = payload.get(key, {})
+        resources = category.get("resources", []) if isinstance(category, dict) else []
         if isinstance(resources, list):
-            items.extend(resources)
-    return [_resource_item(item) for item in items]
+            items.extend(_resource_item(item, provider, media_class) for item in resources if isinstance(item, dict))
+    return items
 
 
 def _resources_from_payload(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
@@ -330,6 +392,8 @@ def _resources_from_payload(payload: dict[str, Any]) -> tuple[list[dict[str, Any
 
     for key in ("resources", "tracks"):
         collection = payload.get(key)
+        if isinstance(collection, list):
+            return collection, int(payload.get("total") or len(collection))
         if isinstance(collection, dict) and isinstance(collection.get("items"), list):
             items = collection["items"]
             return items, int(collection.get("total") or len(items))

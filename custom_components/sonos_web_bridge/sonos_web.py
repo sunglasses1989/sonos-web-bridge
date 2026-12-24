@@ -20,6 +20,9 @@ from .const import LOGIN_SONOS_BASE, PLAY_SONOS_BASE, PLAY_SONOS_WEB_APP
 _LOGGER = logging.getLogger(__name__)
 
 APPLE_MUSIC_LEGACY_SID = "204"
+APPLE_MUSIC = "apple_music"
+YOUTUBE_MUSIC = "youtube_music"
+PROVIDER_NAMES = {APPLE_MUSIC: "Apple Music", YOUTUBE_MUSIC: "YouTube Music"}
 _SESSION_COOKIE = "__Secure-next-auth.session-token"
 _SONOS_HOSTS = {"play.sonos.com", "login.sonos.com", "oauth.ws.sonos.com"}
 _GET_RETRY_DELAYS = (0.25, 0.6, 1.2)
@@ -27,6 +30,10 @@ _GET_RETRY_DELAYS = (0.25, 0.6, 1.2)
 
 class SonosAuthenticationError(RuntimeError):
     """The Sonos session is absent, expired or explicitly rejected."""
+
+
+class SonosServiceUnavailableError(RuntimeError):
+    """There is no supported, complete music-service registration."""
 
 # Sonos returns at most 100 resources per page. Bound both network work
 # per burst and memory per account, even for unusually large libraries.
@@ -61,6 +68,7 @@ class SonosWebState:
     account_id: str = ""
     integration_id: str = "com.apple.sonos-music"
     updated_at: int = 0
+    provider: str = APPLE_MUSIC
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> SonosWebState:
@@ -74,6 +82,7 @@ class SonosWebState:
             account_id=_registration_id(data.get("account_id")),
             integration_id=str(data.get("integration_id", "com.apple.sonos-music")),
             updated_at=int(data.get("updated_at", 0)),
+            provider=YOUTUBE_MUSIC if data.get("provider") == YOUTUBE_MUSIC else APPLE_MUSIC,
         )
 
     def as_dict(self) -> dict[str, Any]:
@@ -85,6 +94,7 @@ class SonosWebState:
             "account_id": self.account_id,
             "integration_id": self.integration_id,
             "updated_at": self.updated_at,
+            "provider": self.provider,
         }
 
     @property
@@ -160,7 +170,7 @@ class SonosWebClient:
         return self.state
 
     async def discover(self) -> dict[str, Any]:
-        """Discover household and Apple Music registration."""
+        """Discover household and a supported music service registration."""
         households_body = await self.sonos_get("/api/control/households")
         households = _items_from_response(households_body, "households")
         if not isinstance(households, list) or not households:
@@ -172,24 +182,22 @@ class SonosWebClient:
 
         registrations = await self.sonos_get(f"/api/content/v1/households/{household_id}/integrations/registrations")
         registration_items = _items_from_response(registrations, "registrations")
-        apple = next((item for item in registration_items if "apple" in json.dumps(item).lower()), None)
-        if not apple:
-            raise RuntimeError("Apple Music is not registered in this Sonos household")
-
-        service_id = apple.get("serviceId") or apple.get("service-id") or (apple.get("service") or {}).get("id") or apple.get("id")
-        account_id = apple.get("accountId") or apple.get("account-id") or (apple.get("account") or {}).get("id")
-        if not _registration_id(service_id) or not _registration_id(account_id):
-            raise RuntimeError("Incomplete Apple Music registration")
-
+        provider, service_id, account_id, integration_id = _select_registration(
+            registration_items, self.state.provider
+        )
+        previous = self._identity()
+        if previous != (household_id, service_id, account_id) or self.state.provider != provider:
+            await self.stop_library()
         self.state.household_id = household_id
-        self.state.service_id = str(service_id)
-        self.state.account_id = str(account_id)
-        self.state.integration_id = str(apple.get("integrationId") or apple.get("integration-id") or "com.apple.sonos-music")
+        self.state.service_id = service_id
+        self.state.account_id = account_id
+        self.state.integration_id = integration_id
+        self.state.provider = provider
         self.state.updated_at = int(time.time())
         return self.status()
 
     async def search(self, query: str, count: int = 20) -> dict[str, Any]:
-        """Search Apple Music through Sonos."""
+        """Search the selected music service through Sonos."""
         await self._ensure_discovered()
         return await self.sonos_get(
             f"/api/content/v1/households/{self.state.household_id}/services/{self.state.service_id}/accounts/{self.state.account_id}/search?query={quote(query)}&count={count}"
@@ -211,6 +219,9 @@ class SonosWebClient:
 
     async def prepare_library(self) -> None:
         """Start one shared fill. Never wait for a remote page on the catalog path."""
+        # These folder IDs are Apple Music-specific. Do not probe them on YouTube Music.
+        if self.state.provider != APPLE_MUSIC:
+            return
         owner = self._identity()
         if not all(owner):
             return  # Catalog discovery will populate the account for the next request.
@@ -285,12 +296,24 @@ class SonosWebClient:
     async def library_resources(self, object_id: str, offset: int = 0, count: int = 100) -> dict[str, Any]:
         """Browse Apple Music library resources through Sonos."""
         await self._ensure_discovered()
+        if self.state.provider != APPLE_MUSIC:
+            raise RuntimeError("Personal Apple Music library is not available for this provider")
         path = _library_resource_path(self.state.household_id, self.state.service_id, self.state.account_id, object_id, offset, count)
+        return await self.sonos_get(path)
+
+    async def catalog_resources(self, object_id: str, count: int = 48) -> dict[str, Any]:
+        """Browse YouTube Music catalog containers through the observed v1 route."""
+        await self._ensure_discovered()
+        if self.state.provider != YOUTUBE_MUSIC:
+            raise RuntimeError("YouTube Music catalog is not the selected provider")
+        path = _youtube_catalog_path(self.state.household_id, self.state.service_id, self.state.account_id, object_id, count)
         return await self.sonos_get(path)
 
     async def playback_uri(self, media_content_id: str) -> str:
         """Return a Sonos playback URI for a Sonos content media id."""
         await self._ensure_discovered()
+        if self.state.provider != APPLE_MUSIC:
+            raise RuntimeError("Playback format is not yet verified for this music service")
         return _playback_uri(media_content_id, self.state.account_id)
 
     async def sonos_get(self, path: str) -> Any:
@@ -323,11 +346,16 @@ class SonosWebClient:
             "authenticated": not self.needs_refresh(0) and all(self._identity()),
             "session_expires_at": self.state.session_expires_at,
             "household_present": bool(self.state.household_id),
+            "provider": self.state.provider if self.state.service_id else None,
+            "provider_name": PROVIDER_NAMES.get(self.state.provider) if self.state.service_id else None,
+            "personal_library": self.state.provider == APPLE_MUSIC and bool(self.state.service_id),
+            "playback_supported": self.state.provider == APPLE_MUSIC and bool(self.state.service_id),
+            # Keep the original Apple-specific status field for existing clients.
             "apple_music": {
                 "serviceId": self.state.service_id,
                 "accountId": self.state.account_id,
                 "integrationId": self.state.integration_id,
-            },
+            } if self.state.provider == APPLE_MUSIC else {},
         }
 
     async def _ensure_discovered(self) -> None:
@@ -452,6 +480,52 @@ def _registration_id(value: Any) -> str:
     return "" if value is None or value == "None" else str(value)
 
 
+def _provider_of_registration(item: dict[str, Any]) -> str | None:
+    """Recognise a provider using public descriptor fields, never account values."""
+    fields = ("integrationId", "integration-id", "name", "displayName", "serviceName", "service-description", "provider")
+    descriptors = [item.get(key) for key in fields]
+    for key in ("service", "integration"):
+        nested = item.get(key)
+        if isinstance(nested, dict):
+            descriptors.extend(nested.get(field) for field in (*fields, "id"))
+    normalized = [re.sub(r"[^a-z0-9]", "", value.casefold()) for value in descriptors if isinstance(value, str)]
+    if any("youtube" in value for value in normalized):
+        return YOUTUBE_MUSIC
+    if any(value == "apple" or "applemusic" in value or "applesonosmusic" in value for value in normalized):
+        return APPLE_MUSIC
+    return None
+
+
+def _select_registration(items: list[Any], preferred: str = APPLE_MUSIC) -> tuple[str, str, str, str]:
+    """Keep Apple Music compatibility; fall back to YouTube Music if linked."""
+    candidates: list[tuple[str, str, str, str]] = []
+    incomplete = False
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        provider = _provider_of_registration(item)
+        if not provider:
+            continue
+        service = item.get("service")
+        account = item.get("account")
+        service = service if isinstance(service, dict) else {}
+        account = account if isinstance(account, dict) else {}
+        service_id = _registration_id(item.get("serviceId") or item.get("service-id") or service.get("id") or item.get("id"))
+        account_id = _registration_id(item.get("accountId") or item.get("account-id") or account.get("id"))
+        if not service_id or not account_id:
+            incomplete = True
+            continue
+        integration_id = str(item.get("integrationId") or item.get("integration-id") or ("com.apple.sonos-music" if provider == APPLE_MUSIC else ""))
+        candidates.append((provider, service_id, account_id, integration_id))
+    for provider in dict.fromkeys((preferred, APPLE_MUSIC, YOUTUBE_MUSIC)):
+        for candidate in candidates:
+            if candidate[0] == provider:
+                return candidate
+    if incomplete:
+        raise SonosServiceUnavailableError("Incomplete music service registration")
+    raise SonosServiceUnavailableError("No supported music service registration")
+
+
 def _login_redirect(location: str) -> bool:
     target = urlsplit(urljoin(PLAY_SONOS_BASE, location))
     return target.hostname in {"login.sonos.com", "oauth.ws.sonos.com"} or (
@@ -479,6 +553,15 @@ def _items_from_response(response: Any, collection_key: str) -> list[Any]:
         if isinstance(items, list):
             return items
     return []
+
+
+def _youtube_catalog_path(household_id: str, service_id: str, account_id: str, object_id: str, count: int) -> str:
+    """Construct the metadata-only v1 catalog path observed in Sonos Web."""
+    if not isinstance(object_id, str) or not object_id or len(object_id) > 2048 or object_id in (".", ".."):
+        raise ValueError("Invalid catalog object ID")
+    home, service, account, container = (quote(value, safe="") for value in (household_id, service_id, account_id, object_id))
+    count = max(1, min(int(count), 100))
+    return f"/api/content/v1/households/{home}/services/{service}/accounts/{account}/catalog/containers/{container}/resources?count={count}"
 
 
 def _library_resource_path(household_id: str, service_id: str, account_id: str, object_id: str, offset: int, count: int) -> str:

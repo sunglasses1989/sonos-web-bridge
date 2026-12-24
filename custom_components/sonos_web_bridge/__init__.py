@@ -196,7 +196,7 @@ class SonosWebBridgeRuntime:
         return result
 
     async def async_search(self, query: str, count: int) -> dict[str, Any]:
-        """Search Apple Music through Sonos."""
+        """Search the selected music service through Sonos."""
         client = self.client
         try:
             return await client.search(query, count)
@@ -224,6 +224,15 @@ class SonosWebBridgeRuntime:
         except SonosAuthenticationError:
             client = await self._retry_client(client)
             return await client.library_resources(object_id, offset, count)
+
+    async def async_catalog_resources(self, object_id: str, count: int) -> dict[str, Any]:
+        """Browse YouTube Music catalog metadata, with bounded session recovery."""
+        client = self.client
+        try:
+            return await client.catalog_resources(object_id, count)
+        except SonosAuthenticationError:
+            client = await self._retry_client(client)
+            return await client.catalog_resources(object_id, count)
 
     async def async_resolve_playback_uri(self, media_content_id: str) -> str:
         """Resolve a Sonos content id to a Sonos playback URI."""

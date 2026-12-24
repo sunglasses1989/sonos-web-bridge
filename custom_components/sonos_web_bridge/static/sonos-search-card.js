@@ -1,4 +1,4 @@
-/** Sonos Web Bridge dashboard card — v0.3.1. No external dependencies. */
+/** Sonos Web Bridge dashboard card — v0.3.2. No external dependencies. */
 const PREFIX = 'media-source://sonos_web_bridge/';
 const ROOT = `${PREFIX}music`;
 const LIBRARY = `${ROOT}/library_search`;
@@ -24,6 +24,19 @@ export function normalizeConfig(config) {
 export function searchRequest(query, personal = false) {
   return { type: 'media_source/search_media', media_content_id: personal ? LIBRARY : ROOT, search_query: query };
 }
+export function requestCardAPI(hass, message) {
+  if (message.type === 'media_source/search_media' && [ROOT, LIBRARY].includes(message.media_content_id)) {
+    return hass.callApi('GET', 'sonos_web_bridge/card/search?' + new URLSearchParams({
+      q: message.search_query, personal: message.media_content_id === LIBRARY ? '1' : '0'
+    }).toString());
+  }
+  if (message.type === 'media_source/browse_media' && message.media_content_id.startsWith(PREFIX)) {
+    return hass.callApi('GET', 'sonos_web_bridge/card/browse?' + new URLSearchParams({
+      media_id: message.media_content_id
+    }).toString());
+  }
+  return Promise.reject(new Error('Unsupported dashboard request'));
+}
 export function playable(item) {
   return item?.can_play === true && typeof item.media_content_id === 'string' && item.media_content_id.startsWith(`${PREFIX}track/`);
 }
@@ -42,8 +55,8 @@ function icon(name) { const el = node('ha-icon'); el.setAttribute('icon', name);
 
 /** Independent request and navigation state; no account or media data is persisted. */
 export class SearchSession {
-  constructor(callWS, change) {
-    this.callWS = callWS;
+  constructor(request, change) {
+    this.request = request;
     this.change = change;
     this.searchId = 0;
     this.navId = 0;
@@ -63,7 +76,7 @@ export class SearchSession {
     const id = this.searchId;
     this.loading = true; this.change();
     try {
-      const first = await this.callWS(searchRequest(query));
+      const first = await this.request(searchRequest(query));
       if (id !== this.searchId) return;
       if (!Array.isArray(first?.result)) throw new Error('Invalid search response');
       this.results = mergeItems([], first.result);
@@ -75,7 +88,7 @@ export class SearchSession {
       this.change(); return;
     }
     try {
-      const second = await this.callWS(searchRequest(query, true));
+      const second = await this.request(searchRequest(query, true));
       if (id !== this.searchId) return;
       if (!Array.isArray(second?.result)) throw new Error('Invalid library response');
       this.results = mergeItems(this.results, second.result);
@@ -91,7 +104,7 @@ export class SearchSession {
     const id = ++this.navId;
     this.browsing = true; this.browseError = ''; this.change();
     try {
-      const result = await this.callWS({ type: 'media_source/browse_media', media_content_id: item.media_content_id });
+      const result = await this.request({ type: 'media_source/browse_media', media_content_id: item.media_content_id });
       if (id !== this.navId) return;
       if (!Array.isArray(result?.children)) throw new Error('Invalid browse response');
       this.stack.push({ title: String(result.title || item.title || 'Ordner'), results: mergeItems([], result.children) });
@@ -125,7 +138,7 @@ export class SonosWebBridgeSearchCard extends HTMLElement {
     this._filter = 'all'; this._player = ''; this._playing = false;
     this._status = 'loading'; this._statusId = 0; this._actionId = 0; this._notice = '';
     this._provider = ''; this._personalLibrary = true;
-    this._session = new SearchSession(msg => this._hass.callWS(msg), () => this._renderResults());
+    this._session = new SearchSession(msg => requestCardAPI(this._hass, msg), () => this._renderResults());
   }
   static getStubConfig() { return { entities: [] }; }
   setConfig(config) {

@@ -29,3 +29,10 @@ jobs:
         run: python -m compileall custom_components/sonos_web_bridge
       - name: Run tests
         run: python -m unittest discover -s tests
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Check dashboard card syntax
+        run: node --check custom_components/sonos_web_bridge/static/sonos-search-card.js
+      - name: Test dashboard card state
+        run: node --test tests/test_search_card.mjs

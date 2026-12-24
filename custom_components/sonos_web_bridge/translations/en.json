@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Sonos Web Bridge",
-        "description": "Sign in with the Sonos account that already has Apple Music configured in Sonos.",
+        "description": "Sign in with the Sonos account that already has Apple Music or YouTube Music configured in Sonos.",
         "data": {
           "sonos_email": "Sonos email",
           "sonos_password": "Sonos password",

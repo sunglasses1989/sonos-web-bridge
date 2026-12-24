@@ -1,6 +1,6 @@
-/** Sonos Web Bridge dashboard card — v0.3.0. No external dependencies. */
+/** Sonos Web Bridge dashboard card — v0.3.1. No external dependencies. */
 const PREFIX = 'media-source://sonos_web_bridge/';
-const ROOT = `${PREFIX}apple_music`;
+const ROOT = `${PREFIX}music`;
 const LIBRARY = `${ROOT}/library_search`;
 const CLASSES = { track: 'Titel', album: 'Album', artist: 'Künstler', playlist: 'Playlist', directory: 'Ordner', app: 'Quelle' };
 const FILTERS = [['all','Alle'], ['track','Titel'], ['album','Alben'], ['artist','Künstler'], ['playlist','Playlists']];
@@ -55,7 +55,7 @@ export class SearchSession {
     this.loading = false; this.following = false; this.browsing = false;
     this.error = ''; this.partial = false; this.browseError = '';
   }
-  async search(raw) {
+  async search(raw, personal = true) {
     const query = raw.trim();
     this.reset();
     this.query = query;
@@ -67,7 +67,8 @@ export class SearchSession {
       if (id !== this.searchId) return;
       if (!Array.isArray(first?.result)) throw new Error('Invalid search response');
       this.results = mergeItems([], first.result);
-      this.loading = false; this.following = true; this.change();
+      this.loading = false; this.following = personal; this.change();
+      if (!personal) return;
     } catch {
       if (id !== this.searchId) return;
       this.loading = false; this.error = 'Suche fehlgeschlagen. Bitte erneut versuchen.';
@@ -123,6 +124,7 @@ export class SonosWebBridgeSearchCard extends HTMLElement {
     super(); this.attachShadow({mode:'open'});
     this._filter = 'all'; this._player = ''; this._playing = false;
     this._status = 'loading'; this._statusId = 0; this._actionId = 0; this._notice = '';
+    this._provider = ''; this._personalLibrary = true;
     this._session = new SearchSession(msg => this._hass.callWS(msg), () => this._renderResults());
   }
   static getStubConfig() { return { entities: [] }; }
@@ -146,7 +148,7 @@ export class SonosWebBridgeSearchCard extends HTMLElement {
     this._mounted = true;
     // This is a fixed template; all user/Sonos values are inserted via textContent.
     this.shadowRoot.innerHTML = `<style>${STYLE}</style><ha-card><div class="content">
-      <div class="heading"><div><h2></h2><div class="source">Apple Music über Sonos</div></div><div class="status" role="status"><span class="dot"></span><span class="status-label"></span></div></div>
+      <div class="heading"><div><h2></h2><div class="source">Musik über Sonos</div></div><div class="status" role="status"><span class="dot"></span><span class="status-label"></span></div></div>
       <div class="session-actions" hidden><button class="btn secondary login" type="button">Sonos anmelden</button><button class="btn secondary retry" type="button">Verbindung prüfen</button></div>
       <div><label for="player">Wiedergabe auf</label><select id="player" aria-label="Sonos Lautsprecher"></select></div>
       <form class="form" role="search"><input type="search" placeholder="Titel, Künstler, Album …" aria-label="Musik suchen" maxlength="200" autocomplete="off"><button class="btn search" type="submit" aria-label="Suchen"><ha-icon icon="mdi:magnify" aria-hidden="true"></ha-icon><span class="search-text">Suchen</span></button></form>
@@ -159,7 +161,7 @@ export class SonosWebBridgeSearchCard extends HTMLElement {
     this._heading=$('h2'); this._heading.textContent=this._config.title;
     this._select=$('select'); this._input=$('input'); this._summary=$('.summary'); this._list=$('.list');
     this._filters=$('.filters'); this._navigation=$('.navigation'); this._navLabel=$('.navigation .label'); this._count=$('.count');
-    this._statusLabel=$('.status-label'); this._dot=$('.dot'); this._sessionActions=$('.session-actions'); this._login=$('.login'); this._retry=$('.retry'); this._noticeEl=$('.notice');
+    this._source=$('.source'); this._statusLabel=$('.status-label'); this._dot=$('.dot'); this._sessionActions=$('.session-actions'); this._login=$('.login'); this._retry=$('.retry'); this._noticeEl=$('.notice');
     this._select.addEventListener('change', () => { this._player = this._select.value; this._notice = ''; this._updatePlayers(); this._renderResults(); });
     $('form').addEventListener('submit', e => { e.preventDefault(); this._submit(); });
     $('.back').addEventListener('click', () => { this._notice=''; this._session.back(); });
@@ -193,7 +195,7 @@ export class SonosWebBridgeSearchCard extends HTMLElement {
     this._status='loading'; this._renderStatus();
     try {
       const result=await this._hass.callApi('GET','sonos_web_bridge/status');
-      if (id===this._statusId) this._status=result?.authenticated?'on':'off';
+      if (id===this._statusId) this._applyStatus(result);
     } catch { if (id===this._statusId) this._status='error'; }
     if (id===this._statusId) this._renderStatus();
   }
@@ -204,12 +206,18 @@ export class SonosWebBridgeSearchCard extends HTMLElement {
     try {
       // Only stored integration credentials are used. No credential fields or browser storage.
       const result=await this._hass.callApi('POST','sonos_web_bridge/login',{});
-      if (id===this._statusId) { this._status=result?.authenticated?'on':'off'; if (this._status==='off') throw new Error(); }
+      if (id===this._statusId) { this._applyStatus(result); if (this._status==='off') throw new Error(); }
     } catch { if (id===this._statusId) { this._status='off'; this._notice='Anmeldung fehlgeschlagen. Sonos-Zugangsdaten in der Integration prüfen.'; this._noticeError=true; } }
     finally { if (id===this._statusId) { this._loginBusy=false; this._renderStatus(); this._renderResults(); } }
   }
+  _applyStatus(result) {
+    this._status=result?.authenticated?'on':'off';
+    this._provider=result?.provider==='youtube_music'?'YouTube Music':result?.provider==='apple_music'||result?.apple_music?.serviceId?'Apple Music':'';
+    this._personalLibrary=result?.personal_library!==false;
+  }
   _renderStatus() {
     if (!this._mounted) return;
+    this._source.textContent=this._provider?this._provider+' über Sonos':'Musik über Sonos';
     this._statusLabel.textContent=({loading:'Verbindung wird geprüft',on:'Verbunden',off:'Anmeldung nötig',error:'Bridge nicht erreichbar'})[this._status];
     this._dot.className=`dot ${this._status==='on'?'on':this._status==='off'||this._status==='error'?'off':''}`;
     this._sessionActions.hidden=!['off','error'].includes(this._status);
@@ -218,7 +226,7 @@ export class SonosWebBridgeSearchCard extends HTMLElement {
   async _submit() {
     if (!this._hass) return;
     this._filter='all'; this._notice=''; this._list.scrollTop=0;
-    const running=this._session.search(this._input.value);
+    const running=this._session.search(this._input.value, this._personalLibrary);
     const id=this._session.searchId;
     await running;
     if (id===this._session.searchId && this.isConnected) this._refreshStatus();
@@ -247,13 +255,14 @@ export class SonosWebBridgeSearchCard extends HTMLElement {
     if (s.browseError) { summary=s.browseError; error=true; }
     else if (s.browsing) summary='Ordner wird geladen …';
     else if (folder) summary=items.length?'': 'Keine Einträge vorhanden.';
-    else if (!s.query) summary='Suchbegriff eingeben, um in Apple Music und deiner Mediathek zu suchen.';
+    else if (!s.query) summary=this._provider==='YouTube Music'?'Suchbegriff eingeben, um YouTube Music zu durchsuchen.':'Suchbegriff eingeben, um deinen Musikdienst zu durchsuchen.';
     else if (s.loading) summary='Suche läuft …';
     else if (s.error) { summary=s.error; error=true; }
     else if (s.following) summary=`${items.length} Treffer für „${s.query}“ · Mediathek wird ergänzt …`;
     else if (s.partial) summary=`${items.length} Treffer für „${s.query}“ · Mediathek konnte nicht vollständig geladen werden.`;
     else if (!items.length) summary=`Keine Treffer für „${s.query}“.`;
     else summary=`${items.length} Treffer für „${s.query}“`;
+    if (this._provider==='YouTube Music' && items.length && !s.loading) summary += ' · Wiedergabe wird noch geprüft.';
     this._summary.textContent=summary; this._summary.hidden=!summary; this._summary.className=`message summary${error?' error':''}`;
     this._noticeEl.textContent=this._notice; this._noticeEl.hidden=!this._notice; this._noticeEl.className=`message notice${this._noticeError?' error':''}`;
     // Preserve keyboard focus and scroll when asynchronous personal matches arrive.
@@ -282,4 +291,4 @@ export class SonosWebBridgeSearchCard extends HTMLElement {
 }
 if (!customElements.get('sonos-web-bridge-search-card')) customElements.define('sonos-web-bridge-search-card',SonosWebBridgeSearchCard);
 window.customCards = window.customCards || [];
-if (!window.customCards.some(card => card.type === 'sonos-web-bridge-search-card')) window.customCards.push({ type:'sonos-web-bridge-search-card', name:'Sonos Web Bridge – Suche', description:'Apple Music direkt im Dashboard suchen und auf Sonos abspielen.', preview:false });
+if (!window.customCards.some(card => card.type === 'sonos-web-bridge-search-card')) window.customCards.push({ type:'sonos-web-bridge-search-card', name:'Sonos Web Bridge – Suche', description:'Verknüpften Musikdienst direkt im Dashboard durchsuchen.', preview:false });

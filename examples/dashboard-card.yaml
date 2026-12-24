@@ -1,0 +1,6 @@
+# Replace these examples with your actual native Sonos entity IDs.
+type: custom:sonos-web-bridge-search-card
+title: Sonos Suche
+entities:
+  - media_player.wohnzimmer
+  - media_player.buero

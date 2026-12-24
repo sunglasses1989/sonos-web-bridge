@@ -37,6 +37,7 @@ from .const import (
     STORAGE_KEY,
     STORAGE_VERSION,
 )
+from . import card_api
 from .psono import PsonoClient
 from .sonos_web import SonosAuthenticationError, SonosWebClient, SonosWebState
 
@@ -93,6 +94,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.http.register_view(SonosWebBridgeAppleMusicLogoView())
     hass.http.register_view(SonosWebBridgeStaticImageView())
     hass.http.register_view(SonosWebBridgeSearchCardView())
+    hass.http.register_view(SonosWebBridgeCardSearchView(runtime))
+    hass.http.register_view(SonosWebBridgeCardBrowseView(runtime))
     return True
 
 
@@ -485,3 +488,37 @@ class SonosWebBridgeLibraryResourcesView(_BaseView):
         offset = max(0, int(request.query.get("offset", "0")))
         count = max(1, min(500, int(request.query.get("count", "100"))))
         return self.json(await self.runtime.async_library_resources(object_id, offset, count))
+
+
+class SonosWebBridgeCardSearchView(_BaseView):
+    """Return normalized search results to the dashboard card."""
+
+    url = "/api/sonos_web_bridge/card/search"
+    name = "api:sonos_web_bridge:card_search"
+
+    async def get(self, request: web.Request) -> web.Response:
+        try:
+            return self.json(await card_api.search(
+                self.runtime, request.query.get("q", ""), request.query.get("personal") == "1"
+            ))
+        except ValueError:
+            return self.json_message("Invalid search request", status_code=400)
+        except Exception as err:  # Never expose Sonos account/session details.
+            _LOGGER.warning("Sonos dashboard search failed (%s)", type(err).__name__)
+            return self.json_message("Sonos dashboard search failed", status_code=502)
+
+
+class SonosWebBridgeCardBrowseView(_BaseView):
+    """Return normalized folder results to the dashboard card."""
+
+    url = "/api/sonos_web_bridge/card/browse"
+    name = "api:sonos_web_bridge:card_browse"
+
+    async def get(self, request: web.Request) -> web.Response:
+        try:
+            return self.json(await card_api.browse(self.runtime, request.query.get("media_id", "")))
+        except ValueError:
+            return self.json_message("Invalid browse request", status_code=400)
+        except Exception as err:
+            _LOGGER.warning("Sonos dashboard browse failed (%s)", type(err).__name__)
+            return self.json_message("Sonos dashboard browse failed", status_code=502)

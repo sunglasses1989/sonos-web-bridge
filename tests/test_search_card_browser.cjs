@@ -17,8 +17,8 @@ window.calls=[];window.connected=false;window.finishLibrary=null;
 const card=document.querySelector('sonos-web-bridge-search-card');
 card.setConfig({entities:['media_player.room_a','media_player.room_b']});
 card.hass={states:{'media_player.room_a':{state:'idle',attributes:{friendly_name:'Wohnzimmer'}},'media_player.room_b':{state:'idle',attributes:{friendly_name:'Büro'}}},
-callApi:async(method,url,body)=>{window.calls.push({method,url,body});if(method==='POST')window.connected=true;return {authenticated:window.connected};},
-callWS:async(msg)=>{window.calls.push(msg);if(msg.type==='media_source/browse_media')return {title:'Beispielalbum',children:[track('nested','Albumtitel')]};if(msg.media_content_id.endsWith('library_search'))return new Promise(resolve=>{window.finishLibrary=()=>resolve({result:[track('1','Beispieltitel'),track('2','Mediathektitel')]});});return {result:[track('1','Beispieltitel'),album,artist,playlist]};},
+callApi:async(method,url,body)=>{window.calls.push({method,url,body});if(method==='POST'){window.connected=true;return {authenticated:true,provider:'apple_music'};}if(url==='sonos_web_bridge/status')return {authenticated:window.connected,provider:'apple_music'};const u=new URL(url,'https://example.invalid/api/');if(u.pathname.endsWith('/card/browse'))return {title:'Beispielalbum',children:[track('nested','Albumtitel')]};if(u.searchParams.get('personal')==='1')return new Promise(resolve=>{window.finishLibrary=()=>resolve({result:[track('1','Beispieltitel'),track('2','Mediathektitel')]});});return {result:[track('1','Beispieltitel'),album,artist,playlist]};},
+callWS:async()=>{throw Error('unknown_command');},
 callService:async(domain,service,data)=>{window.calls.push({domain,service,data});}};
 window.cardReady=true;
 </script></html>`;

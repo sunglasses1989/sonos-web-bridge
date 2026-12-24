@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 globalThis.HTMLElement=class {};
 globalThis.customElements={get:()=>undefined,define:()=>{}};
 globalThis.window={};
-const {SearchSession, mergeItems, normalizeConfig, playable, searchRequest}=await import('../custom_components/sonos_web_bridge/static/sonos-search-card.js');
+const {SearchSession, mergeItems, normalizeConfig, playable, searchRequest, requestCardAPI}=await import('../custom_components/sonos_web_bridge/static/sonos-search-card.js');
 const source='media-source://sonos_web_bridge/';
 const track=id=>({media_content_id:source+'track/'+id,media_class:'track',can_play:true,title:id});
 const album=id=>({media_content_id:source+'apple_music/library/resource/'+id,media_class:'album',can_expand:true,title:id});
@@ -68,4 +68,23 @@ test('catalog-only search skips Apple-specific personal library request', async(
   assert.deepEqual(messages,[searchRequest('test')]);
   assert.equal(session.following,false);
   assert.deepEqual(session.results,[track('a')]);
+});
+
+test('REST search and browse use HA authentication transport instead of WebSocket',async()=>{
+  const calls=[];
+  const hass={callApi:async(method,url)=>{calls.push([method,url]);return {result:[]};},callWS:()=>{throw Error('unknown_command');}};
+  await requestCardAPI(hass,searchRequest('Zürich & Musik'));
+  await requestCardAPI(hass,searchRequest('Zürich & Musik',true));
+  const mediaId=source+'youtube_music/catalog/album%3Aexample?label=X%26Y';
+  await requestCardAPI(hass,{type:'media_source/browse_media',media_content_id:mediaId});
+  assert.deepEqual(calls.map(c=>c[0]),['GET','GET','GET']);
+  const urls=calls.map(c=>new URL(c[1],'https://example.invalid/api/'));
+  assert.equal(urls[0].pathname,'/api/sonos_web_bridge/card/search');
+  assert.equal(urls[0].searchParams.get('q'),'Zürich & Musik');
+  assert.equal(urls[0].searchParams.get('personal'),'0');
+  assert.equal(urls[1].searchParams.get('personal'),'1');
+  assert.equal(urls[2].pathname,'/api/sonos_web_bridge/card/browse');
+  assert.equal(urls[2].searchParams.get('media_id'),mediaId);
+  await assert.rejects(requestCardAPI(hass,{type:'media_source/browse_media',media_content_id:'media-source://other/album'}));
+  assert.equal(calls.length,3);
 });

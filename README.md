@@ -1,14 +1,16 @@
 # Sonos Web Bridge
 
+> **v0.3.1 — YouTube Music search and album browse:** This version recognises a registered YouTube Music account, searches its catalog and opens albums inside the dashboard. The observed Sonos Web search and catalog metadata endpoints returned HTTP 200. Playback and personal library support for YouTube Music are not yet enabled; the Home Assistant live acceptance test remains outstanding. Existing Apple Music features remain supported. See [YOUTUBE_MUSIC_STATUS.md](YOUTUBE_MUSIC_STATUS.md).
+
 [![Open your Home Assistant instance and open this repository inside HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=sunglasses1989&repository=sonos-web-bridge&category=integration)
 
-Sonos Web Bridge is a Home Assistant custom integration that exposes Apple Music content through the Sonos Web API used by `play.sonos.com`.
+Sonos Web Bridge is a Home Assistant custom integration that exposes Apple Music and YouTube Music catalog metadata through the Sonos Web API used by `play.sonos.com`.
 
 The integration is intentionally Sonos-only. It does not use the Apple Music API, MusicKit, Music Assistant, Sonos favorites, or an iframe. Apple Music access works through the Apple Music account that is already linked inside the user's Sonos household.
 
 ## Current Scope
 
-This release is focused on Apple Music in Sonos.
+Apple Music retains its original browsing, search and playback support. YouTube Music supports catalog search and album navigation.
 
 Supported today:
 
@@ -22,7 +24,8 @@ Supported today:
 
 Not supported today:
 
-- Music services other than Apple Music.
+- YouTube Music track playback, personal-library browsing, and direct artist or playlist navigation (not yet verified).
+- Other music services.
 - Playback on non-Sonos players such as the Home Assistant web browser player.
 - Direct Apple Music API or MusicKit access.
 - Multi-factor or interactive Sonos login flows that cannot be completed by the browserless Okta flow.
@@ -35,10 +38,9 @@ The new `custom:sonos-web-bridge-search-card` displays search results, filters,
 folder navigation, and Sonos speaker selection directly in an existing Lovelace
 dashboard. It reuses the existing Apple Music catalog and personal library search
 without opening the native media browser dialog. Track playback is routed through
-the existing Home Assistant media source. Other providers, including YouTube Music,
-are not yet supported by the bridge.
+the existing Home Assistant media source for Apple Music. Starting with v0.3.1, YouTube Music catalog search and album navigation use the same embeddable card; playback is not enabled for that provider.
 
-Register `/api/sonos_web_bridge/search-card.js?v=0.3.0` as a JavaScript module
+Register `/api/sonos_web_bridge/search-card.js?v=0.3.1` as a JavaScript module
 resource and add a manual dashboard card:
 
 ```yaml
@@ -61,7 +63,7 @@ until tested on a real Home Assistant and Sonos installation.
 4. Restart Home Assistant.
 5. Go to **Settings > Devices & services > Add integration**.
 6. Search for `Sonos Web Bridge`.
-7. Enter the Sonos account credentials for the household where Apple Music is already configured.
+7. Enter the Sonos account credentials for the household where Apple Music or YouTube Music is already configured.
 
 ### Manual
 
@@ -86,7 +88,7 @@ The options flow also contains Psono fields for private local test setups. They 
 
 At startup, and then every refresh interval, the integration checks whether the stored Sonos Web session is missing or close to expiry. If the session needs renewal, it logs in through Sonos again and stores the updated cookies in Home Assistant storage.
 
-The bridge keeps its own cookies, isolated from the shared Home Assistant cookie jar. A replacement session only becomes active after Sonos has returned a valid session cookie, household and Apple Music registration and the integration has saved them. A failed renewal leaves the previous session and search index intact.
+The bridge keeps its own cookies, isolated from the shared Home Assistant cookie jar. A replacement session only becomes active after Sonos has returned a valid session cookie, household and supported music-service registration and the integration has saved them. A failed renewal leaves the previous session and search index intact.
 
 An expired or missing cookie, HTTP 401/403 or a redirect to sign-in triggers one shared login for concurrent requests. For temporary gateway errors (500, 502, 503 or 504), the bridge retries only the affected GET up to three times, with short pauses, unless the server supplies Retry-After. It does not repeat credential submissions or playback commands on server errors. Persistent outages can still interrupt browsing and search.
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1 — 2026-12-24 (YouTube Music, Such- und Browse-Update)
+
+- Provider-Erkennung mit automatischem YouTube-Music-Fallback, Apple-Music-Kompatibilität.
+- Live-Metadaten-Diagnose bestätigte die Registrierungsfelder, den dienstbezogenen Suchpfad und die YouTube-Music-Katalog-Navigation. Suche und Browse antworteten mit HTTP 200.
+- Dynamische Provider-Anzeige, Album-Navigation und Verzicht auf nicht verifizierte Apple-spezifische Funktionen bei YouTube Music.
+- 46 Python- und 9 JavaScript-Unit-Tests erfolgreich. Die Integration und Karte müssen in Home Assistant noch live geprüft werden.
+- Keine aktivierte YouTube-Music-Wiedergabe, persönliche Mediathek oder unbestätigte Artist-/Playlist-Navigation. Nächster Schritt: verifiziertes Sonos-Wiedergabeformat.
+- Anonymisierte Browser-Metadaten-Diagnose unter `tools/diagnose-youtube-music.js`.
+
 ## 0.3.0 — 2026-12-24 (initialer Fork-Release)
 
 - Neue native Lovelace-Suchkarte mit Lautsprecher-Auswahl, direkter Suche und Resultaten im selben Dashboard.

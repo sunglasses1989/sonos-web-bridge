@@ -1,12 +1,8 @@
-# Test results – v0.3.0
+# Tests v0.3.1 (24.12.2026)
 
-- Python syntax: PASS
-- Existing Python tests: 38/38 PASS
-- Static resource Python test: 1/1 PASS
-- JavaScript syntax: PASS
-- Node.js state/logic tests: 8/8 PASS
-- Browser integration test: NOT RUN (Chromium executable unavailable)
-- Live Home Assistant / Sonos: NOT RUN
-- Release deployment / GitHub publication: NOT PERFORMED
-
-All automated tests use synthetic fixtures. No user account, credentials, private network identifiers or session information is included in this test summary.
+- python -m unittest discover -s tests -q: 46 passed
+- node --test tests/test_search_card.mjs: 9 passed
+- node --check tools/diagnose-youtube-music.js: passed
+- Live Sonos Web in user's existing session: two registered services with YouTube Music; per-service search returned album metadata; native household search returned HTTP 200; native catalog resources returned HTTP 200 and 10 entries. Only structural metadata was shared.
+- Local Python and JS tests use synthetic provider payloads; no actual credentials or account IDs are included.
+- v0.3.1 Home Assistant login/search/browse live acceptance pending. YouTube Music playback, personal library and unverified artist/playlist browsing disabled.

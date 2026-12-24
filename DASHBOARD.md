@@ -1,4 +1,6 @@
-# Sonos-Suche direkt im Home-Assistant-Dashboard (v0.3.0)
+# Sonos-Suche direkt im Home-Assistant-Dashboard (v0.3.1)
+
+Update von v0.3.0: In HACS auf v0.3.1 aktualisieren, Home Assistant neu starten, die vorhandene Ressourcen-URL auf `/api/sonos_web_bridge/search-card.js?v=0.3.1` ändern und Browser neu laden. Keine Integration oder Karte löschen. Bei YouTube Music zunächst Anmeldung, Suche und Öffnen eines Albums prüfen. Die Wiedergabe ist für YouTube Music bewusst deaktiviert.
 
 Stand: 24.12.2026. Ausgangsbasis: Sonos Web Bridge v0.2.22.
 
@@ -6,7 +8,7 @@ Stand: 24.12.2026. Ausgangsbasis: Sonos Web Bridge v0.2.22.
 
 Die Suche bleibt innerhalb des bestehenden Lovelace-Dashboards. Eine neue Karte zeigt einen Sonos-Lautsprecher-Wähler, das Suchfeld, Filter und Treffer. Alben, Künstler und Playlists lassen sich in der Karte öffnen; abspielbare Titel werden an den ausgewählten Sonos-Player übergeben. Es werden keine Dialoge, neuen Browserfenster, Iframes oder Sonos-Favoriten verwendet.
 
-Die Karte verwendet die bereits nach v0.2.22 vorhandene Apple-Music-Media-Source. YouTube Music ist noch nicht in der Bridge implementiert. Direkte Wiedergabe kompletter Alben und Playlists ist nicht Teil dieses Releases; sie werden zunächst geöffnet, danach kann ein Titel ausgewählt werden. Die Wiedergabe ist auf je einen Sonos-Player bzw. eine bereits bestehende Sonos-Gruppe ausgelegt.
+Seit v0.3.1 unterstützt die Karte auch YouTube Music für Katalogsuche und Album-Navigation. YouTube-Music-Wiedergabe und persönliche Mediathek sind noch nicht freigegeben. Die vorhandene Apple-Music-Media-Source bleibt erhalten. Direkte Wiedergabe kompletter Alben und Playlists ist nicht Teil dieses Releases; sie werden zunächst geöffnet, danach kann ein Titel ausgewählt werden. Die Wiedergabe ist auf je einen Sonos-Player bzw. eine bereits bestehende Sonos-Gruppe ausgelegt.
 
 ## Variante A — zuerst risikolos mit v0.2.22 testen
 
@@ -17,26 +19,26 @@ Die Bridge muss bereits installiert und funktionsfähig sein. Der Media Browser 
 3. Dashboard bearbeiten → Karte hinzufügen → Manuell. Die YAML aus dem Abschnitt Kartenkonfiguration verwenden.
 4. Browser neu laden. Die Suche testen. Die Bridge selbst und Music Assistant bleiben bei dieser Variante unverändert.
 
-## Variante B — vollständiges Update der Bridge auf v0.3.0
+## Variante B — vollständiges Update der Bridge auf v0.3.1
 
 1. Home-Assistant-Backup sowie eine Kopie des bestehenden Verzeichnisses `/config/custom_components/sonos_web_bridge` anlegen. Die vorhandene Integration nicht entfernen. `.storage` niemals manuell bearbeiten.
 2. Das neue Verzeichnis `custom_components/sonos_web_bridge` aus der ZIP nach `/config/custom_components/sonos_web_bridge` kopieren. Die vorhandenen Integrationsdateien mit den neuen Dateien ersetzen.
 3. Home Assistant neu starten. In der Integration prüfen, ob die Verbindung weiterhin besteht. Der alte Media Browser muss weiterhin funktionieren.
 4. Unter **Einstellungen → Dashboards → Ressourcen** eine Ressource vom Typ JavaScript-Modul hinzufügen:
 
-   `/api/sonos_web_bridge/search-card.js?v=0.3.0`
+   `/api/sonos_web_bridge/search-card.js?v=0.3.1`
 
    Bei YAML-Ressourcenverwaltung siehe unten. Nur eine der beiden Ressourcenvarianten registrieren, um doppelte Module zu vermeiden.
 5. Dashboard bearbeiten, manuelle Karte hinzufügen und konfigurieren. Browser neu laden.
 
-Der persönliche Fork für HACS ist https://github.com/sunglasses1989/sonos-web-bridge. Sobald dort der Release v0.3.0 veröffentlicht ist, diesen Fork als benutzerdefiniertes HACS-Repository (Integration) eintragen. Die ursprüngliche Installation nicht als Config Entry löschen. Die vorhandenen Config Entries, Sessions und Services werden nicht migriert oder gelöscht. Die Variante A benötigt den Neustart grundsätzlich nur beim erstmaligen Anlegen des www-Verzeichnisses.
+Der persönliche Fork für HACS ist https://github.com/sunglasses1989/sonos-web-bridge. Den Release v0.3.1 über diesen Fork als benutzerdefiniertes HACS-Repository (Integration) eintragen. Die ursprüngliche Installation nicht als Config Entry löschen. Die vorhandenen Config Entries, Sessions und Services werden nicht migriert oder gelöscht. Die Variante A benötigt den Neustart grundsätzlich nur beim erstmaligen Anlegen des www-Verzeichnisses.
 
 ### YAML-Ressource (nur falls Ressourcen per YAML verwaltet werden)
 
 ```yaml
 lovelace:
   resources:
-    - url: /api/sonos_web_bridge/search-card.js?v=0.3.0
+    - url: /api/sonos_web_bridge/search-card.js?v=0.3.1
       type: module
 ```
 

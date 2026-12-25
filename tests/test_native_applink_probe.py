@@ -89,6 +89,85 @@ class AppLinkProbeTests(unittest.TestCase):
                 with self.assertRaisesRegex(p.ProbeError, "track_mapping_not_unique"):
                     p.track_mapping(item())
 
+    def test_mapping_summary_distinguishes_multiple_contexts_and_hides_identifiers(self):
+        root = ET.fromstring(
+            '<Presentation><PresentationMap type="Search"><Match><SearchCategories>'
+            '<Category id="tracks" mappedId="provider-specific-global"/>'
+            '<Category id="tracks" mappedId="provider-specific-personal"/>'
+            '<Category id="all" mappedId="private-all-key"/>'
+            '<Category id="private-category-name" mappedId="private-key"/>'
+            '<CustomCategory stringId="private-label" mappedId="private-custom"/>'
+            '</SearchCategories></Match></PresentationMap></Presentation>')
+        stats, selected = p.category_mapping_summary(root)
+        self.assertIsNone(selected)
+        self.assertEqual(stats["track_mapping_status"], "multiple_distinct_track_mappings")
+        self.assertEqual(stats["standard_categories"]["tracks"]["distinct_mapping_count"], 2)
+        self.assertEqual(stats["standard_categories"]["all"]["mapped_count"], 1)
+        self.assertEqual(stats["unknown_category_count"], 1)
+        self.assertEqual(stats["custom_category_with_mapping_count"], 1)
+        for private in ("provider-specific-global", "provider-specific-personal", "private-all-key",
+                        "private-category-name", "private-label", "private-custom"):
+            self.assertNotIn(private, json.dumps(stats))
+
+    def test_mapping_summary_missing_and_absent_are_distinct(self):
+        cases = [
+            ('<Presentation/>', "no_search_sections"),
+            ('<SearchCategories><Category id="albums" mappedId="a"/></SearchCategories>',
+             "tracks_not_advertised"),
+            ('<SearchCategories><Category id="tracks"/></SearchCategories>',
+             "track_mapping_missing_or_invalid"),
+            ('<SearchCategories><Category id="tracks" mappedId="a"/><Category id="tracks"/></SearchCategories>',
+             "track_mapping_missing_or_invalid"),
+            ('<SearchCategories><Category id="tracks" mappedId=" a "/></SearchCategories>',
+             "track_mapping_missing_or_invalid"),
+            ('<SearchCategories><Category id="Tracks" mappedId="a"/></SearchCategories>',
+             "track_category_case_variant"),
+        ]
+        for body, expected in cases:
+            with self.subTest(expected=expected):
+                stats, selected = p.category_mapping_summary(ET.fromstring(body))
+                self.assertEqual(stats["track_mapping_status"], expected)
+                self.assertIsNone(selected)
+
+    def test_mapping_summary_namespaces_and_duplicate_identical_mapping(self):
+        root = ET.fromstring('<P xmlns="urn:test"><SearchCategories>'
+                             '<Category id="tracks" mappedId="exact-key"/>'
+                             '<Category id="tracks" mappedId="exact-key"/>'
+                             '</SearchCategories></P>')
+        stats, selected = p.category_mapping_summary(root)
+        self.assertEqual(selected, "exact-key")
+        self.assertEqual(stats["standard_categories"]["tracks"]["entry_count"], 2)
+        self.assertEqual(stats["standard_categories"]["tracks"]["distinct_mapping_count"], 1)
+        self.assertEqual(stats["track_mapping_status"], "unique_explicit_track_mapping")
+
+    def test_mapping_failure_reports_safe_diagnostics_without_auth(self):
+        with patch.object(p, "descriptor", return_value=(item(), ENDPOINT)), \
+             patch.object(p, "presentation_map", return_value=ET.fromstring(
+                 '<SearchCategories><Category id="tracks" mappedId="private-a"/>'
+                 '<Category id="tracks" mappedId="private-b"/></SearchCategories>')), \
+             patch.object(p, "local") as local, patch.object(p, "smapi") as smapi:
+            confirm = Mock(side_effect=AssertionError("must not prompt"))
+            result = p.run("192.168.1.2", confirm=confirm, read_only=True)
+            self.assertEqual(result["status"], "track_mapping_not_unique")
+            self.assertEqual(result["mapping_diagnostics"]["track_mapping_status"],
+                             "multiple_distinct_track_mappings")
+            confirm.assert_not_called()
+            local.assert_not_called()
+            smapi.assert_not_called()
+            self.assertNotIn("private-a", json.dumps(result))
+
+    def test_mapping_success_read_only_reports_safe_diagnostics(self):
+        with patch.object(p, "descriptor", return_value=(item(), ENDPOINT)), \
+             patch.object(p, "presentation_map", return_value=ET.fromstring(
+                 '<SearchCategories><Category id="tracks" mappedId="private-track"/></SearchCategories>')), \
+             patch.object(p, "smapi") as smapi:
+            result = p.run("192.168.1.2", read_only=True)
+            self.assertEqual(result["status"], "read_only_complete")
+            self.assertTrue(result["track_search_mapping_verified"])
+            self.assertEqual(result["mapping_diagnostics"]["standard_categories"]["tracks"]["mapped_count"], 1)
+            self.assertNotIn("private-track", json.dumps(result))
+            smapi.assert_not_called()
+
     def test_reject_xml_entities(self):
         with self.assertRaisesRegex(p.ProbeError, "unsafe_xml"):
             p.xml(b'<!DOCTYPE x [<!ENTITY secret "private">]><x>&secret;</x>')

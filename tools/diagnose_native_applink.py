@@ -200,7 +200,8 @@ def descriptor(ip):
     return item, endpoint
 
 
-def track_mapping(item):
+def presentation_map(item):
+    """Fetch only the published HTTPS presentation map, never an inferred URL."""
     maps = [el.get("Uri") for el in item.iter()
             if name(el) == "PresentationMap" and el.get("Uri")]
     if not maps:
@@ -214,16 +215,100 @@ def track_mapping(item):
             raise ProbeError("manifest_map_missing") from None
     if len(maps) != 1:
         raise ProbeError("presentation_map_not_unique")
-    root = xml(https(maps[0], PUBLIC_META))
-    mapped = set()
-    for section in root.iter():
-        if name(section) == "SearchCategories":
-            for category in children(section, "Category"):
-                if category.get("id") == "tracks" and category.get("mappedId"):
-                    mapped.add(required(category.get("mappedId")))
-    if len(mapped) != 1:
+    return xml(https(maps[0], PUBLIC_META))
+
+
+def category_mapping_summary(root):
+    """Return safe structural counts and a local-only, strictly verified track mapping.
+
+    Public service mappings can contain several catalog contexts. Missing mappedId
+    is NOT proof the canonical id can be used as a service-specific identifier.
+    No raw mappedId, stringId, unknown category labels or XML are reported.
+    """
+    canonical = ("all", "artists", "albums", "composers", "episodes", "genres",
+                 "hosts", "podcasts", "people", "playlists", "stations", "tags", "tracks")
+    sections = [el for el in root.iter() if name(el) == "SearchCategories"]
+    entries = [el for section in sections for el in children(section, "Category")]
+    custom = [el for section in sections for el in children(section, "CustomCategory")]
+    stats = {
+        "map_xml_parsed": True,
+        "search_map_count": sum(name(el) == "PresentationMap" and el.get("type") == "Search"
+                                for el in root.iter()),
+        "search_section_count": len(sections),
+        "standard_category_count": len(entries),
+        "custom_category_count": len(custom),
+        "custom_category_with_mapping_count": 0,
+        "unknown_category_count": 0,
+        "standard_categories": {},
+    }
+
+    def validated_mapping(el):
+        mapping = el.get("mappedId")
+        if mapping is None or not mapping.strip():
+            return None
+        try:
+            checked = required(mapping)
+            # SMAPI search ID is documented as max 128 chars. Reject rather than normalize.
+            if len(checked) <= 128 and checked == checked.strip():
+                return checked
+        except ProbeError:
+            pass
+        return None
+
+    stats["custom_category_with_mapping_count"] = sum(
+        validated_mapping(el) is not None for el in custom)
+    stats["unknown_category_count"] = sum(
+        (el.get("id") or "").casefold() not in canonical for el in entries)
+    track_mapping_value = None
+    for key in canonical:
+        # "All" and "all" are both documented/seen; retain track case distinction
+        # as evidence rather than silently accepting an unverified variation.
+        group = [el for el in entries
+                 if (el.get("id") or "").casefold() == key]
+        if not group and key not in ("all", "tracks"):
+            continue
+        valid = [validated_mapping(el) for el in group]
+        unique = {val for val in valid if val is not None}
+        missing = sum(el.get("mappedId") is None or not el.get("mappedId", "").strip()
+                      for el in group)
+        invalid = sum(val is None for val in valid) - missing
+        stats["standard_categories"][key] = {
+            "entry_count": len(group),
+            "mapped_count": len(valid) - missing - invalid,
+            "distinct_mapping_count": len(unique),
+            "missing_mapping_count": missing,
+            "invalid_mapping_count": invalid,
+            "case_variant_count": sum(el.get("id") != key for el in group),
+        }
+        if key != "tracks":
+            continue
+        if not sections:
+            status = "no_search_sections"
+        elif not group:
+            status = "tracks_not_advertised"
+        elif len(unique) > 1:
+            status = "multiple_distinct_track_mappings"
+        elif missing or invalid:
+            status = "track_mapping_missing_or_invalid"
+        elif any(el.get("id") != "tracks" for el in group):
+            status = "track_category_case_variant"
+        elif len(unique) == 1:
+            status = "unique_explicit_track_mapping"
+            track_mapping_value = next(iter(unique))
+        else:
+            status = "tracks_not_advertised"
+        stats["track_mapping_status"] = status
+    return stats, track_mapping_value
+
+
+def track_mapping(item, diagnostic=None):
+    root = presentation_map(item)
+    stats, mapped = category_mapping_summary(root)
+    if diagnostic is not None:
+        diagnostic["mapping_diagnostics"] = stats
+    if mapped is None:
         raise ProbeError("track_mapping_not_unique")
-    return mapped.pop()
+    return mapped
 
 
 def smapi(endpoint, action, params, identity, token=None):
@@ -299,7 +384,7 @@ def run(ip, confirm=hidden, show_link=private_browser_instructions, read_only=Fa
         item, endpoint = descriptor(ip)
         result["applink_advertised"] = True
         result["stage"] = "presentation_map"
-        category = track_mapping(item)
+        category = track_mapping(item, result)
         result["track_search_mapping_verified"] = True
         result["stage"] = "authorization_consent"
         if read_only:

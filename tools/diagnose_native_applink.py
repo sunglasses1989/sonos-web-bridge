@@ -21,6 +21,8 @@ from urllib.parse import urlsplit
 SOAP = "http://schemas.xmlsoap.org/soap/envelope/"
 SMAPI = "http://www.sonos.com/Services/1.1"
 PREFIX = "urn:schemas-upnp-org:service:"
+UPNP_CONTROL = "urn:schemas-upnp-org:control-1-0"
+SOAP_ENCODING = "http://schemas.xmlsoap.org/soap/encoding/"
 MAX_BYTES = 2 * 1024 * 1024
 TIMEOUT = 12
 NETWORKS = tuple(ipaddress.ip_network(n) for n in (
@@ -38,6 +40,15 @@ REMOTE_ACTIONS = {"getAppLink", "getDeviceAuthToken", "search"}
 
 class ProbeError(Exception):
     """Only fixed diagnostic codes may escape the transport/parser."""
+
+
+class HttpProbeError(ProbeError):
+    """Only numeric protocol fields; never raw response data."""
+
+    def __init__(self, status, http_status, upnp_error_code=None):
+        super().__init__(status)
+        self.http_status = http_status
+        self.upnp_error_code = upnp_error_code
 
 
 def name(el):
@@ -106,6 +117,9 @@ def safe_url(text, domains):
 
 def envelope(namespace, action, params=(), credentials=None):
     root = ET.Element(f"{{{SOAP}}}Envelope")
+    is_local = namespace.startswith(PREFIX)
+    if is_local:
+        root.set(f"{{{SOAP}}}encodingStyle", SOAP_ENCODING)
     if credentials:
         device, household, token = credentials
         header = ET.SubElement(root, f"{{{SOAP}}}Header")
@@ -121,7 +135,7 @@ def envelope(namespace, action, params=(), credentials=None):
     body = ET.SubElement(root, f"{{{SOAP}}}Body")
     request = ET.SubElement(body, f"{{{namespace}}}{action}")
     for key, val in params:
-        ET.SubElement(request, f"{{{namespace}}}{key}").text = str(val)
+        ET.SubElement(request, key if is_local else f"{{{namespace}}}{key}").text = str(val)
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
 
@@ -140,7 +154,25 @@ def response(raw, namespace, action):
     return result
 
 
-def request(conn, method, path, body=None, action=None):
+def safe_upnp_error_code(raw):
+    """Read only a bounded, numeric UPnP SOAP fault code."""
+    try:
+        root = xml(raw)
+        if root.tag != f"{{{SOAP}}}Envelope":
+            return None
+        nodes = root.findall(f"./{{{SOAP}}}Body/{{{SOAP}}}Fault/detail/"
+                             f"{{{UPNP_CONTROL}}}UPnPError/{{{UPNP_CONTROL}}}errorCode")
+        if len(nodes) != 1:
+            return None
+        code = (nodes[0].text or "").strip()
+        if len(code) == 3 and code.isascii() and code.isdecimal():
+            return int(code)
+    except ProbeError:
+        pass
+    return None
+
+
+def request(conn, method, path, body=None, action=None, *, local_upnp=False):
     headers = {"User-Agent": "Sonos-Web-Bridge-Diagnostic/0.3.3",
                "Connection": "close", "Accept-Encoding": "identity"}
     if action:
@@ -150,11 +182,21 @@ def request(conn, method, path, body=None, action=None):
         conn.request(method, path, body=body, headers=headers)
         result = conn.getresponse()
         if result.status != 200:
-            # No redirects, automatic retry or fault detail; never relay server content.
+            # No redirects or automatic retry. Only a numeric local SOAP fault code is retained.
+            code = None
+            if local_upnp and result.status == 500:
+                try:
+                    fault = result.read(MAX_BYTES + 1)
+                    if len(fault) <= MAX_BYTES:
+                        code = safe_upnp_error_code(fault)
+                except (OSError, http.client.HTTPException):
+                    pass
+            status = "http_error"
             if result.status in (401, 403):
-                raise ProbeError("provider_rejected" if isinstance(conn, http.client.HTTPSConnection)
-                                 else "local_http_error")
-            raise ProbeError("http_error")
+                status = ("local_http_error" if local_upnp else
+                          "provider_rejected" if isinstance(conn, http.client.HTTPSConnection)
+                          else "local_http_error")
+            raise HttpProbeError(status, result.status, code)
         raw = result.read(MAX_BYTES + 1)
         if len(raw) > MAX_BYTES:
             raise ProbeError("response_too_large")
@@ -169,7 +211,7 @@ def local(ip, service, action, params=()):
     namespace = PREFIX + service + ":1"
     raw = request(http.client.HTTPConnection(private_ip(ip), 1400, timeout=TIMEOUT),
                   "POST", f"/{service}/Control", envelope(namespace, action, params),
-                  f'"{namespace}#{action}"')
+                  f'"{namespace}#{action}"', local_upnp=True)
     return response(raw, namespace, action)
 
 
@@ -456,10 +498,15 @@ def run(ip, confirm=hidden, show_link=private_browser_instructions, read_only=Fa
         if confirm("Nur für einen separaten AppLink-Test LINK eingeben (Enter = Abbruch): ") != "LINK":
             result["status"] = "authorization_not_attempted"
             return result
-        result["stage"] = "device_identity"
+        result["legacy_device_id_read"] = False
+        result["household_id_read"] = False
+        result["stage"] = "device_identity_legacy_serial"
         device = value(local(ip, "SystemProperties", "GetString",
                              (("VariableName", "R_TrialZPSerial"),)), "StringValue")
+        result["legacy_device_id_read"] = True
+        result["stage"] = "device_identity_household"
         household = value(local(ip, "DeviceProperties", "GetHouseholdID"), "CurrentHouseholdID")
+        result["household_id_read"] = True
         identity = device, household
         result["stage"] = "getAppLink"
         reply = smapi(endpoint, "getAppLink", (("householdId", household),), identity)
@@ -489,6 +536,10 @@ def run(ip, confirm=hidden, show_link=private_browser_instructions, read_only=Fa
         result["stage"] = "complete"
     except ProbeError as exc:
         result["status"] = str(exc)
+        if isinstance(exc, HttpProbeError):
+            result["http_status"] = exc.http_status
+            if exc.upnp_error_code is not None:
+                result["upnp_error_code"] = exc.upnp_error_code
     except (EOFError, KeyboardInterrupt, getpass.GetPassWarning):
         result["status"] = "cancelled"
     except TimeoutError:

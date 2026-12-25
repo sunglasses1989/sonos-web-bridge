@@ -168,6 +168,111 @@ class AppLinkProbeTests(unittest.TestCase):
             self.assertNotIn("private-track", json.dumps(result))
             smapi.assert_not_called()
 
+    def test_multi_context_plan_matches_live_topology_without_leaking_ids(self):
+        root = ET.fromstring(
+            '<Presentation><PresentationMap type="Search"><Match><SearchCategories>'
+            '<Category id="all" mappedId="all-private"/>'
+            '<Category id="tracks" mappedId="track-private-a"/>'
+            '</SearchCategories></Match><Match><SearchCategories>'
+            '<Category id="tracks" mappedId="track-private-b"/>'
+            '</SearchCategories></Match></PresentationMap></Presentation>')
+        with patch.object(p, "presentation_map", return_value=root):
+            diagnostic = {}
+            self.assertEqual(p.multi_context_plan(item(), diagnostic), [
+                ("all", "all-private"), ("tracks_1", "track-private-a"),
+                ("tracks_2", "track-private-b")])
+            for private in ("all-private", "track-private-a", "track-private-b"):
+                self.assertNotIn(private, json.dumps(diagnostic))
+
+    def test_multi_context_rejects_ambiguous_incomplete_or_unbounded_plan(self):
+        scenarios = [
+            ('<Category id="all" mappedId="a"/><Category id="all" mappedId="b"/>'
+             '<Category id="tracks" mappedId="t"/>', "all_mapping_not_unique"),
+            ('<Category id="all" mappedId="a"/><Category id="tracks"/>'
+             '<Category id="tracks" mappedId="t"/>', "track_candidates_not_bounded"),
+            ('<Category id="all" mappedId="a"/><Category id="tracks" mappedId="t1"/>'
+             '<Category id="tracks" mappedId="t2"/><Category id="tracks" mappedId="t3"/>',
+             "track_candidates_not_bounded"),
+            ('<Category id="all" mappedId="a"/><Category id="tracks" mappedId="a"/>',
+             "search_mapping_overlap"),
+        ]
+        for entries, code in scenarios:
+            with self.subTest(code=code):
+                root = ET.fromstring('<PresentationMap type="Search"><SearchCategories>'
+                                     + entries + '</SearchCategories></PresentationMap>')
+                with patch.object(p, "presentation_map", return_value=root):
+                    with self.assertRaisesRegex(p.ProbeError, code):
+                        p.multi_context_plan(item(), {})
+
+    def test_multi_context_rejects_unscoped_categories(self):
+        root = ET.fromstring(
+            '<P><PresentationMap type="Search"><SearchCategories>'
+            '<Category id="all" mappedId="a"/><Category id="tracks" mappedId="b"/>'
+            '</SearchCategories></PresentationMap><SearchCategories>'
+            '<Category id="tracks" mappedId="c"/></SearchCategories></P>')
+        with patch.object(p, "presentation_map", return_value=root):
+            with self.assertRaisesRegex(p.ProbeError, "unscoped_search_categories"):
+                p.multi_context_plan(item(), {})
+
+    def test_multi_context_read_only_never_authenticates(self):
+        with patch.object(p, "descriptor", return_value=(item(), ENDPOINT)), \
+             patch.object(p, "multi_context_plan", return_value=[("all", "private-a"),
+                           ("tracks_1", "private-b"), ("tracks_2", "private-c")]), \
+             patch.object(p, "local") as local, patch.object(p, "smapi") as smapi:
+            confirm = Mock(side_effect=AssertionError("must not prompt"))
+            r = p.run("192.168.1.2", confirm=confirm, read_only=True, multi_context=True)
+            self.assertEqual(r["status"], "read_only_complete")
+            self.assertEqual(r["search_plan_slots"], ["all", "tracks_1", "tracks_2"])
+            local.assert_not_called()
+            smapi.assert_not_called()
+            confirm.assert_not_called()
+            self.assertNotIn("private-a", json.dumps(r))
+
+    def test_multi_context_requires_explicit_consent(self):
+        with patch.object(p, "descriptor", return_value=(item(), ENDPOINT)), \
+             patch.object(p, "multi_context_plan", return_value=[("all", "private-a"),
+                           ("tracks_1", "private-b"), ("tracks_2", "private-c")]), \
+             patch.object(p, "local") as local, patch.object(p, "smapi") as smapi:
+            r = p.run("192.168.1.2", confirm=lambda _: "", multi_context=True)
+            self.assertEqual(r["status"], "authorization_not_attempted")
+            local.assert_not_called()
+            smapi.assert_not_called()
+
+    def test_multi_context_uses_each_exact_mapping_once_and_redacts(self):
+        plan = [("all", "private-a"), ("tracks_1", "private-b"), ("tracks_2", "private-c")]
+        with patch.object(p, "descriptor", return_value=(item(), ENDPOINT)), \
+             patch.object(p, "multi_context_plan", return_value=plan), \
+             patch.object(p, "local", side_effect=local_identity()), \
+             patch.object(p, "smapi", side_effect=[link(), auth(), search(), search(), search()]) as smapi:
+            r = p.run("192.168.1.2", confirm=Mock(side_effect=["LINK", "WEITER", "private-query"]),
+                      show_link=Mock(), multi_context=True)
+            self.assertEqual(r["status"], "ok")
+            self.assertTrue(r["all_searches_completed"])
+            self.assertEqual(r["track_count"], 3)
+            self.assertEqual([x["slot"] for x in r["metadata_search_results"]], ["all", "tracks_1", "tracks_2"])
+            self.assertEqual([x.args[1] for x in smapi.call_args_list],
+                             ["getAppLink", "getDeviceAuthToken", "search", "search", "search"])
+            self.assertEqual([x.args[2][0][1] for x in smapi.call_args_list[2:]],
+                             ["private-a", "private-b", "private-c"])
+            for private in ("private-a", "private-b", "private-c", "private-query", DEVICE, HOUSEHOLD, TOKEN, KEY, TRACK):
+                self.assertNotIn(private, json.dumps(r))
+            self.assertFalse(r["playback_verified"])
+            self.assertFalse(r["existing_account_registration_verified"])
+
+    def test_multi_context_stops_on_rejection_and_keeps_previous_counts(self):
+        plan = [("all", "private-a"), ("tracks_1", "private-b"), ("tracks_2", "private-c")]
+        with patch.object(p, "descriptor", return_value=(item(), ENDPOINT)), \
+             patch.object(p, "multi_context_plan", return_value=plan), \
+             patch.object(p, "local", side_effect=local_identity()), \
+             patch.object(p, "smapi", side_effect=[link(), auth(), search(), p.ProbeError("provider_rejected")]) as smapi:
+            r = p.run("192.168.1.2", confirm=Mock(side_effect=["LINK", "WEITER", "private-query"]),
+                      show_link=Mock(), multi_context=True)
+            self.assertEqual(r["status"], "provider_rejected")
+            self.assertEqual(r["active_search_slot"], "tracks_1")
+            self.assertFalse(r["all_searches_completed"])
+            self.assertEqual(r["track_count"], 1)
+            self.assertEqual(smapi.call_count, 4)
+
     def test_reject_xml_entities(self):
         with self.assertRaisesRegex(p.ProbeError, "unsafe_xml"):
             p.xml(b'<!DOCTYPE x [<!ENTITY secret "private">]><x>&secret;</x>')

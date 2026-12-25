@@ -218,7 +218,7 @@ def presentation_map(item):
     return xml(https(maps[0], PUBLIC_META))
 
 
-def category_mapping_summary(root):
+def category_mapping_summary(root, candidate_map=None):
     """Return safe structural counts and a local-only, strictly verified track mapping.
 
     Public service mappings can contain several catalog contexts. Missing mappedId
@@ -280,6 +280,11 @@ def category_mapping_summary(root):
             "invalid_mapping_count": invalid,
             "case_variant_count": sum(el.get("id") != key for el in group),
         }
+        # Only populate the caller's private dict with completely validated,
+        # explicit mappings in document order. Never attach it to the log.
+        if candidate_map is not None and key in ("all", "tracks"):
+            if group and not missing and not invalid and all(el.get("id") == key for el in group):
+                candidate_map[key] = tuple(dict.fromkeys(valid))
         if key != "tracks":
             continue
         if not sections:
@@ -309,6 +314,54 @@ def track_mapping(item, diagnostic=None):
     if mapped is None:
         raise ProbeError("track_mapping_not_unique")
     return mapped
+
+
+def multi_context_plan(item, diagnostic):
+    """An explicit bounded test for the advertised All and up to two Track mappings.
+
+    The candidates are extracted from the sole Search presentation map. No provider
+    IDs escape into diagnostics, and no inferred/global/personal labels are used.
+    """
+    root = presentation_map(item)
+    search_maps = [el for el in root.iter()
+                   if name(el) == "PresentationMap" and el.get("type") == "Search"]
+    stats, _ = category_mapping_summary(root)
+    diagnostic["mapping_diagnostics"] = stats
+    if len(search_maps) != 1:
+        raise ProbeError("search_map_not_unique")
+    scoped = search_maps[0]
+    if sum(name(el) == "SearchCategories" for el in scoped.iter()) != stats["search_section_count"]:
+        raise ProbeError("unscoped_search_categories")
+    candidates = {}
+    category_mapping_summary(scoped, candidates)
+    all_mappings = candidates.get("all", ())
+    track_mappings = candidates.get("tracks", ())
+    if len(all_mappings) != 1:
+        raise ProbeError("all_mapping_not_unique")
+    if not 1 <= len(track_mappings) <= 2:
+        raise ProbeError("track_candidates_not_bounded")
+    if all_mappings[0] in track_mappings:
+        raise ProbeError("search_mapping_overlap")
+    return [("all", all_mappings[0])] + [
+        (f"tracks_{index}", mapping) for index, mapping in enumerate(track_mappings, start=1)]
+
+
+def run_search_plan(endpoint, plan, term, identity, token, diagnostic):
+    """At most one metadata request per explicit slot; abort at the first failure."""
+    diagnostic["metadata_search_results"] = []
+    diagnostic["all_searches_completed"] = False
+    for slot, mapped in plan:
+        diagnostic["active_search_slot"] = slot
+        reply = smapi(endpoint, "search", (("id", mapped), ("term", term),
+                      ("index", 0), ("count", 5)), identity, token)
+        count, tracks = search_counts(reply)
+        diagnostic["metadata_search_results"].append({
+            "slot": slot, "result_count": count, "track_count": tracks})
+        diagnostic["result_count"] += count
+        diagnostic["track_count"] += tracks
+        diagnostic["metadata_search_verified"] = True
+    diagnostic["all_searches_completed"] = True
+    diagnostic.pop("active_search_slot", None)
 
 
 def smapi(endpoint, action, params, identity, token=None):
@@ -374,7 +427,7 @@ def private_browser_instructions(url, code, show):
                   "Abbrechen, falls Google eine bestehende Verbindung ersetzen soll.\n")
 
 
-def run(ip, confirm=hidden, show_link=private_browser_instructions, read_only=False):
+def run(ip, confirm=hidden, show_link=private_browser_instructions, read_only=False, multi_context=False):
     result = {"status": "ok", "stage": "descriptor", "applink_advertised": False,
               "track_search_mapping_verified": False, "browser_link_available": False,
               "authorization_verified": False, "metadata_search_verified": False,
@@ -384,13 +437,21 @@ def run(ip, confirm=hidden, show_link=private_browser_instructions, read_only=Fa
         item, endpoint = descriptor(ip)
         result["applink_advertised"] = True
         result["stage"] = "presentation_map"
-        category = track_mapping(item, result)
+        if multi_context:
+            plan = multi_context_plan(item, result)
+            result["search_plan_slots"] = [slot for slot, _ in plan]
+            result["track_contexts_distinct"] = len(plan) - 1
+        else:
+            category = track_mapping(item, result)
+            plan = [("tracks_1", category)]
         result["track_search_mapping_verified"] = True
         result["stage"] = "authorization_consent"
         if read_only:
             result["status"] = "read_only_complete"
             return result
         print("Track-Suche ist im Service-Mapping ausgewiesen.")
+        if multi_context:
+            print(f"Geplanter Test: All und {len(plan) - 1} Track-Kategorie(n), je maximal 5 Metadaten-Treffer.")
         print("Eine neue Provider-Autorisierung kann die bestehende Kontoverknüpfung beeinflussen.")
         if confirm("Nur für einen separaten AppLink-Test LINK eingeben (Enter = Abbruch): ") != "LINK":
             result["status"] = "authorization_not_attempted"
@@ -424,10 +485,7 @@ def run(ip, confirm=hidden, show_link=private_browser_instructions, read_only=Fa
         term = required(term)
         if len(term) > 200:
             raise ProbeError("invalid_search_term")
-        reply = smapi(endpoint, "search", (("id", category), ("term", term),
-                      ("index", 0), ("count", 5)), identity, token)
-        result["result_count"], result["track_count"] = search_counts(reply)
-        result["metadata_search_verified"] = True
+        run_search_plan(endpoint, plan, term, identity, token, result)
         result["stage"] = "complete"
     except ProbeError as exc:
         result["status"] = str(exc)
@@ -459,15 +517,16 @@ def save(result):
 
 
 def main():
-    if sys.argv[1:] not in ([], ["--read-only"]):
-        print("Verwendung: python3 diagnose_native_applink.py [--read-only]")
+    if sys.argv[1:] not in ([], ["--read-only"], ["--multi-context"], ["--read-only", "--multi-context"]):
+        print("Verwendung: python3 diagnose_native_applink.py [--read-only] [--multi-context]")
         return 2
     try:
         ip = hidden("Lokale IPv4-Adresse des Sonos-Lautsprechers (nur lokal): ")
     except (EOFError, KeyboardInterrupt, OSError, getpass.GetPassWarning):
         print('{"status":"local_input_unavailable"}')
         return 2
-    result = run(ip, read_only=sys.argv[1:] == ["--read-only"])
+    result = run(ip, read_only="--read-only" in sys.argv[1:],
+                 multi_context="--multi-context" in sys.argv[1:])
     print("\nAnonymisiertes Ergebnis – nur diesen JSON-Bereich teilen:")
     print(json.dumps(result, ensure_ascii=False, indent=2))
     path = save(result)

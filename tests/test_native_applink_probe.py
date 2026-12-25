@@ -377,6 +377,73 @@ class AppLinkProbeTests(unittest.TestCase):
         with self.assertRaisesRegex(p.ProbeError, "response_too_large"):
             p.request(conn, "GET", "/metadata")
 
+    def test_local_upnp_arguments_unqualified_and_smapi_unchanged(self):
+        ns = p.PREFIX + "SystemProperties:1"
+        root = ET.fromstring(p.envelope(ns, "GetString", (("VariableName", "R_TrialZPSerial"),)))
+        self.assertEqual(root.get(f"{{{p.SOAP}}}encodingStyle"), p.SOAP_ENCODING)
+        action = root.find(f"./{{{p.SOAP}}}Body/{{{ns}}}GetString")
+        self.assertEqual(action.find("VariableName").text, "R_TrialZPSerial")
+        self.assertIsNone(action.find(f"{{{ns}}}VariableName"))
+        remote = ET.fromstring(p.envelope(p.SMAPI, "search", (("term", "a<&b"),)))
+        self.assertIsNone(remote.get(f"{{{p.SOAP}}}encodingStyle"))
+        self.assertEqual(remote.find(f"./{{{p.SOAP}}}Body/{{{p.SMAPI}}}search/{{{p.SMAPI}}}term").text, "a<&b")
+
+    def test_local_identity_transport(self):
+        conn = Mock()
+        reply = conn.getresponse.return_value
+        reply.status = 200
+        ns = p.PREFIX + "SystemProperties:1"
+        reply.read.return_value = (f'<s:Envelope xmlns:s="{p.SOAP}"><s:Body>'
+            f'<u:GetStringResponse xmlns:u="{ns}"><StringValue>{DEVICE}</StringValue>'
+            '</u:GetStringResponse></s:Body></s:Envelope>').encode()
+        with patch.object(p.http.client, "HTTPConnection", return_value=conn):
+            result = p.local("192.168.1.2", "SystemProperties", "GetString",
+                             (("VariableName", "R_TrialZPSerial"),))
+        self.assertEqual(p.value(result, "StringValue"), DEVICE)
+        args, kwargs = conn.request.call_args
+        self.assertEqual(args, ("POST", "/SystemProperties/Control"))
+        self.assertEqual(kwargs["headers"]["SOAPAction"], f'"{ns}#GetString"')
+        self.assertNotIn(b":VariableName", kwargs["body"])
+
+    def test_safe_local_http_fault_diagnostics(self):
+        conn = Mock()
+        reply = conn.getresponse.return_value
+        reply.status = 500
+        fault = (f'<s:Envelope xmlns:s="{p.SOAP}"><s:Body><s:Fault><detail>'
+                 f'<UPnPError xmlns="{p.UPNP_CONTROL}"><errorCode>402</errorCode>'
+                 '<errorDescription>secret-device-id</errorDescription></UPnPError>'
+                 '</detail></s:Fault></s:Body></s:Envelope>').encode()
+        for raw, expected in [(fault, 402), (fault.replace(b"402", b"private"), None),
+                              (b"x" * (p.MAX_BYTES + 1), None), (b"<!DOCTYPE x><x/>", None)]:
+            reply.read.return_value = raw
+            with self.assertRaises(p.HttpProbeError) as exc:
+                p.request(conn, "POST", "/local", local_upnp=True)
+            self.assertEqual(str(exc.exception), "http_error")
+            self.assertEqual(exc.exception.http_status, 500)
+            self.assertEqual(exc.exception.upnp_error_code, expected)
+            self.assertNotIn("secret-device-id", repr(exc.exception))
+        reply.read.reset_mock()
+        with self.assertRaises(p.HttpProbeError) as exc:
+            p.request(conn, "POST", "/remote")
+        self.assertIsNone(exc.exception.upnp_error_code)
+        reply.read.assert_not_called()
+
+    def test_identity_failures_distinct_and_no_applink(self):
+        for local_results, stage, legacy in [
+                ([p.HttpProbeError("http_error", 500, 402)], "device_identity_legacy_serial", False),
+                ([local_identity()[0], p.HttpProbeError("http_error", 500, 501)], "device_identity_household", True)]:
+            with patch.object(p, "descriptor", return_value=(item(), ENDPOINT)), \
+                 patch.object(p, "multi_context_plan", return_value=[("all", "private-a"), ("tracks_1", "private-b")]), \
+                 patch.object(p, "local", side_effect=local_results), patch.object(p, "smapi") as smapi:
+                result = p.run("192.168.1.2", confirm=lambda _: "LINK", multi_context=True)
+                self.assertEqual(result["stage"], stage)
+                self.assertEqual(result["legacy_device_id_read"], legacy)
+                self.assertFalse(result["household_id_read"])
+                self.assertEqual(result["http_status"], 500)
+                self.assertEqual(result["upnp_error_code"], 501 if legacy else 402)
+                self.assertNotIn(DEVICE, json.dumps(result))
+                smapi.assert_not_called()
+
     def test_empty_search_valid_without_track_claim(self):
         self.assertEqual(p.search_counts(ET.fromstring("<searchResult><count>0</count></searchResult>")), (0,0))
         with self.assertRaisesRegex(p.ProbeError, "unexpected_search_response"):

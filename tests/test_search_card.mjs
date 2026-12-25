@@ -88,3 +88,50 @@ test('REST search and browse use HA authentication transport instead of WebSocke
   await assert.rejects(requestCardAPI(hass,{type:'media_source/browse_media',media_content_id:'media-source://other/album'}));
   assert.equal(calls.length,3);
 });
+
+test('queue beta opt-in is explicit, and only opaque server tokens allow a prepare', async()=>{
+  const {queueable,prepareQueue,commitQueue}=await import('../custom_components/sonos_web_bridge/static/sonos-search-card.js');
+  const calls=[];const hass={callApi:async(...args)=>{calls.push(args);return {}}};
+  const item={media_content_id:source+'youtube_music/track/synthetic',media_class:'track',queue_token:'a'.repeat(43),can_play:false};
+  assert.equal(normalizeConfig({}).queue_beta,false);
+  assert.equal(normalizeConfig({queue_beta:true}).queue_beta,true);
+  assert.equal(queueable(item),true);
+  assert.equal(playable(item),false);
+  assert.equal(queueable({...item,queue_token:'fake'}),false);
+  assert.equal(queueable({...item,media_content_id:source+'track/synthetic'}),false);
+  await requestCardAPI(hass,searchRequest('synthetic'),true);
+  assert.match(calls[0][1],/queue_beta=1/);
+  await prepareQueue(hass,item,'/synthetic/path');
+  assert.deepEqual(calls[1],['POST','sonos_web_bridge/queue_beta/prepare',{track_token:'a'.repeat(43),queue_path:'/synthetic/path'}]);
+  await assert.rejects(commitQueue(hass,'b'.repeat(43),false));
+  assert.equal(calls.length,2);
+  await commitQueue(hass,'b'.repeat(43),true);
+  assert.deepEqual(calls[2],['POST','sonos_web_bridge/queue_beta/commit',{confirmation:'b'.repeat(43),confirmed_active:true}]);
+});
+
+test('queue dialog clears private input, requires active-queue checkbox and dispatches once', async()=>{
+  const {SonosWebBridgeSearchCard}=await import('../custom_components/sonos_web_bridge/static/sonos-search-card.js');
+  const card=Object.create(SonosWebBridgeSearchCard.prototype);
+  const calls=[];const pending=deferred();
+  Object.assign(card,{
+    _queueEnabled:()=>true,_queueId:0,_queueBusy:false,
+    _queueItem:{media_content_id:source+'youtube_music/track/synthetic',media_class:'track',queue_token:'a'.repeat(43)},
+    _queuePath:{value:'/private/queue-path'},_queuePrepare:{},_queueCancel:{},_queueReview:{},_queueEntry:{},
+    _queueCommit:{},_queueCheck:{},_queueChecked:{checked:false},
+    _hass:{callApi:async(...args)=>{calls.push(args);if(args[1].endsWith('prepare')) return {status:'confirm_required',group:'Synthetic group',title:'Synthetic title',confirmation:'b'.repeat(43),expires_in:60};return pending.promise;}}
+  });
+  const preparing=card._prepareQueue();
+  assert.equal(card._queuePath.value,'');
+  await preparing;
+  assert.equal(card._queueConfirmation,'b'.repeat(43));
+  assert.match(card._queueReview.textContent,/Synthetic group/);
+  assert.doesNotMatch(card._queueReview.textContent,/private\/queue-path/);
+  await card._commitQueue();
+  assert.equal(calls.length,1);
+  card._queueChecked.checked=true;
+  const committing=card._commitQueue();await card._commitQueue();
+  assert.equal(calls.length,2);
+  assert.equal(card._queueConfirmation,null);
+  pending.resolve({status:'append_accepted'});await committing;
+  assert.match(card._queueReview.textContent,/Wiedergabe nicht gestartet/);
+});

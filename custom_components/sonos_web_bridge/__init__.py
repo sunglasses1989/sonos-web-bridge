@@ -38,6 +38,7 @@ from .const import (
     STORAGE_VERSION,
 )
 from . import card_api
+from .queue_beta import QueueBeta, BetaError
 from .psono import PsonoClient
 from .sonos_web import SonosAuthenticationError, SonosWebClient, SonosWebState
 
@@ -96,6 +97,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.http.register_view(SonosWebBridgeSearchCardView())
     hass.http.register_view(SonosWebBridgeCardSearchView(runtime))
     hass.http.register_view(SonosWebBridgeCardBrowseView(runtime))
+    hass.http.register_view(SonosWebBridgeQueuePrepareView(runtime))
+    hass.http.register_view(SonosWebBridgeQueueCommitView(runtime))
     return True
 
 
@@ -118,6 +121,7 @@ class SonosWebBridgeRuntime:
         self._session = async_create_clientsession(hass, cookie_jar=DummyCookieJar())
         self.client = SonosWebClient(self._session, state)
         self._refresh_lock = asyncio.Lock()
+        self.queue_beta = QueueBeta(self)
         self._last_refresh: dict[str, Any] = {}
         self._unsub_refresh = None
 
@@ -130,6 +134,7 @@ class SonosWebBridgeRuntime:
 
     async def async_stop(self) -> None:
         """Stop periodic refresh."""
+        self.queue_beta.clear()
         await self.client.stop_library()
         if self._unsub_refresh:
             self._unsub_refresh()
@@ -153,6 +158,7 @@ class SonosWebBridgeRuntime:
             raise RuntimeError("Sonos login returned an incomplete session")
         await self.store.async_save(state.as_dict())
         previous, self.client = self.client, candidate
+        self.queue_beta.clear()
         await previous.stop_library()
         return status
 
@@ -499,7 +505,8 @@ class SonosWebBridgeCardSearchView(_BaseView):
     async def get(self, request: web.Request) -> web.Response:
         try:
             return self.json(await card_api.search(
-                self.runtime, request.query.get("q", ""), request.query.get("personal") == "1"
+                self.runtime, request.query.get("q", ""), request.query.get("personal") == "1",
+                queue_user=_queue_admin(request) if request.query.get("queue_beta") == "1" else None
             ))
         except ValueError:
             return self.json_message("Invalid search request", status_code=400)
@@ -516,9 +523,55 @@ class SonosWebBridgeCardBrowseView(_BaseView):
 
     async def get(self, request: web.Request) -> web.Response:
         try:
-            return self.json(await card_api.browse(self.runtime, request.query.get("media_id", "")))
+            return self.json(await card_api.browse(self.runtime, request.query.get("media_id", ""),
+                queue_user=_queue_admin(request) if request.query.get("queue_beta") == "1" else None))
         except ValueError:
             return self.json_message("Invalid browse request", status_code=400)
         except Exception as err:
             _LOGGER.warning("Sonos dashboard browse failed (%s)", type(err).__name__)
             return self.json_message("Sonos dashboard browse failed", status_code=502)
+
+
+def _queue_admin(request):
+    """Admin-only beta. Never use a user ID supplied in a request body."""
+    user = request.get("hass_user")
+    return user.id if user is not None and user.is_admin is True else None
+
+
+class _QueueBetaView(_BaseView):
+    async def post(self, request: web.Request) -> web.Response:
+        user = _queue_admin(request)
+        if not user:
+            return self.json({"status": "admin_required"}, status_code=403)
+        try:
+            if request.content_length is None or not 0 < request.content_length <= 8192:
+                raise BetaError("invalid_request")
+            data = await request.json()
+            if not isinstance(data, dict):
+                raise BetaError("invalid_request")
+            return self.json(await self.operation(user, data))
+        except BetaError as err:
+            # All BetaError messages originate in the fixed-code beta module.
+            return self.json({"status": str(err)}, status_code=409)
+        except Exception:
+            return self.json({"status": "request_failed"}, status_code=400)
+
+
+class SonosWebBridgeQueuePrepareView(_QueueBetaView):
+    url = "/api/sonos_web_bridge/queue_beta/prepare"
+    name = "api:sonos_web_bridge:queue_beta_prepare"
+
+    async def operation(self, user, data):
+        if set(data) != {"track_token", "queue_path"}:
+            raise BetaError("invalid_request")
+        return await self.runtime.queue_beta.prepare(user, data["track_token"], data["queue_path"])
+
+
+class SonosWebBridgeQueueCommitView(_QueueBetaView):
+    url = "/api/sonos_web_bridge/queue_beta/commit"
+    name = "api:sonos_web_bridge:queue_beta_commit"
+
+    async def operation(self, user, data):
+        if set(data) != {"confirmation", "confirmed_active"}:
+            raise BetaError("invalid_request")
+        return await self.runtime.queue_beta.commit(user, data["confirmation"], data["confirmed_active"])

@@ -335,6 +335,48 @@ class SonosWebClient:
                 raise RuntimeError(f"Sonos Web API returned HTTP {status}")
             await asyncio.sleep(_GET_RETRY_DELAYS[attempt])
 
+    async def _queue_beta_json(self, path: str, *, payload: dict | None = None) -> Any:
+        """Bounded, single request using only this integration's authorized session."""
+        if self.needs_refresh(0) or self.state.provider != YOUTUBE_MUSIC:
+            raise SonosAuthenticationError("Queue beta session unavailable")
+        response = await self._fetch(
+            PLAY_SONOS_BASE + path, method="POST" if payload is not None else "GET",
+            headers={"Accept": "application/json", **({"Content-Type": "application/json"} if payload is not None else {})},
+            json_data=payload,
+        )
+        try:
+            if response.status != 200 or response.content_type != "application/json":
+                raise RuntimeError("Queue beta request not confirmed")
+            raw = bytearray()
+            async for chunk in response.content.iter_chunked(65536):
+                raw.extend(chunk)
+                if len(raw) > 2 * 1024 * 1024:
+                    raise RuntimeError("Queue beta response too large")
+            result = json.loads(raw)
+            if not isinstance(result, dict) or any(key in result for key in ("error", "errorCode", "fault")):
+                raise RuntimeError("Queue beta response not confirmed")
+            return result
+        finally:
+            response.release()
+
+    async def queue_beta_read(self, path: str) -> dict:
+        """Allow only the current household's groups or the exact queue resources path."""
+        from .queue_beta import parse_append_path
+        from .native_queue import append_path
+        groups = "/api/control/households/" + quote(self.state.household_id, safe="") + "/groups"
+        if path != groups:
+            ctx = parse_append_path(path + "?position=-1")
+            if path != append_path(ctx).split("?", 1)[0]:
+                raise RuntimeError("Invalid queue read path")
+        return await self._queue_beta_json(path)
+
+    async def queue_beta_append(self, context, track) -> None:
+        """One metadata-only append, never retry, never resolve a media URI."""
+        from .native_queue import append_path, append_payload
+        if (track.service_id, track.account_id) != (self.state.service_id, self.state.account_id):
+            raise RuntimeError("Queue beta track account changed")
+        await self._queue_beta_json(append_path(context), payload=append_payload(track))
+
     def needs_refresh(self, threshold_seconds: int) -> bool:
         """Return true when the session is missing or close to expiring."""
         expires_at = self.state.session_expires_at

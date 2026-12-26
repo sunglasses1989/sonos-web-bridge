@@ -135,3 +135,17 @@ test('queue dialog clears private input, requires active-queue checkbox and disp
   pending.resolve({status:'append_accepted'});await committing;
   assert.match(card._queueReview.textContent,/Wiedergabe nicht gestartet/);
 });
+
+test('native check uses selected player and query, and filters report fields', async()=>{
+  const {requestNativeCheck,nativeReport,normalizeConfig}=await import('../custom_components/sonos_web_bridge/static/sonos-search-card.js');
+  const calls=[];const hass={user:{is_admin:true},callApi:async(...args)=>{calls.push(args);return {}}};
+  await requestNativeCheck(hass,'media_player.test',' Sample ');
+  assert.deepEqual(calls,[['POST','sonos_web_bridge/native_verify',{entity_id:'media_player.test',query:'Sample'}]]);
+  await assert.rejects(requestNativeCheck({...hass,user:{is_admin:false}},'media_player.test','Sample'));
+  await assert.rejects(requestNativeCheck(hass,'light.test','Sample'));
+  assert.equal(calls.length,1);
+  assert.deepEqual(nativeReport({status:'object_mapping_matched',matched_tracks:1,playback_verified:false,uri:'PRIVATE',object_mapping:'exact'}),{status:'object_mapping_matched',matched_tracks:1,playback_verified:false,object_mapping:'exact'});
+  assert.deepEqual(nativeReport({status:'PRIVATE',extension:'PRIVATE'}),{status:'request_failed'});
+  assert.equal(normalizeConfig({queue_beta:true}).native_verify,true);
+  assert.equal(normalizeConfig({native_verify:false}).native_verify,false);
+});

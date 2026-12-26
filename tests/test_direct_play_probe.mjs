@@ -62,3 +62,38 @@ test('reject other sites and ignore non-Sonos WebSockets and destinations',async
   probe.stop();
   assert.equal(reports[0].eventCount,0);
 });
+
+test('visible report panel starts on click, produces even zero-event report, and copies only JSON',async()=>{
+  const {target,calls}=fake();
+  const makeElement=()=>({
+    hidden:false,value:'',textContent:'',handlers:{},
+    addEventListener(key,fn){this.handlers[key]=fn;},
+    remove(){this.removed=true;},focus(){},select(){this.selected=true;}
+  });
+  const controls=Object.fromEntries(['status','start','finish','close','report','copy','save'].map(id=>[id,makeElement()]));
+  for (const id of ['finish','report','copy','save'])controls[id].hidden=true;
+  const host=makeElement();
+  host.attachShadow=()=>({getElementById:id=>controls[id]});
+  let mounted;
+  target.document={body:{append(node){mounted=node;}},getElementById:()=>null,createElement:()=>host};
+  target.setInterval=()=>2;target.clearInterval=()=>{};
+  const clipboard=[];
+  target.navigator={clipboard:{writeText:async text=>clipboard.push(text)}};
+  assert.equal(install.mount(target),host);
+  assert.equal(mounted,host);
+  assert.equal(target.sonosDirectPlayProbe,undefined);
+  assert.equal(calls.length,0);
+  controls.start.handlers.click();
+  assert.ok(target.sonosDirectPlayProbe);
+  assert.match(controls.status.textContent,/Läuft: 0 Ereignisse/);
+  controls.finish.handlers.click();
+  assert.equal(target.sonosDirectPlayProbe,undefined);
+  assert.match(controls.status.textContent,/Fertig: 0/);
+  assert.equal(controls.report.hidden,false);
+  assert.deepEqual(JSON.parse(controls.report.value),{status:'complete',eventCount:0,truncated:false,events:[]});
+  await controls.copy.handlers.click();
+  assert.equal(clipboard[0],controls.report.value);
+  controls.close.handlers.click();
+  assert.equal(host.removed,true);
+  assert.equal(calls.length,0);
+});

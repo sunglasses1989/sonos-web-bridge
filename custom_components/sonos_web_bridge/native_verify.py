@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 from urllib.parse import urlsplit
 
 from .native_queue import QueueContextError, track_from_catalog
-from .native_transport import compare_native_track
+from .native_transport import compare_native_track, NATIVE_SCHEMES
 
 SOAP = "http://schemas.xmlsoap.org/soap/envelope/"
 NS = "urn:schemas-upnp-org:service:AVTransport:1"
@@ -135,6 +135,19 @@ def compare_catalog(payload, uri, resource_uri, service_id, account_id):
     return report
 
 
+def state_native_uri(hass, entity_id):
+    """Use only the registered Sonos entity's current native track reference."""
+    state = hass.states.get(entity_id)
+    value = state.attributes.get("media_content_id") if state and state.state == "playing" else None
+    if isinstance(value, str) and 0 < len(value) <= 8192:
+        try:
+            if urlsplit(value).scheme in NATIVE_SCHEMES:
+                return value
+        except ValueError:
+            pass
+    return None
+
+
 async def verify(runtime, entity_id, query):
     if not isinstance(query, str) or not 0 < len(query.strip()) <= 200 or any(ord(c) < 32 for c in query):
         raise VerifyError("invalid_request")
@@ -150,8 +163,22 @@ async def verify(runtime, entity_id, query):
         raise VerifyError("provider_unavailable")
     if resolve_player(runtime.hass, entity_id) != address:
         raise VerifyError("player_changed")
-    async with asyncio.timeout(12):
-        uri, resource_uri = await runtime.hass.async_add_executor_job(read_position, address)
+    # HA's own Sonos state can expose the reference even when a grouped
+    # player does not supply a complete DIDL resource. Never pretend that
+    # the fallback independently verified the DIDL resource.
+    state_uri = state_native_uri(runtime.hass, entity_id)
+    try:
+        async with asyncio.timeout(12):
+            uri, resource_uri = await runtime.hass.async_add_executor_job(read_position, address)
+    except VerifyError as err:
+        if str(err) != "native_track_missing" or state_uri is None:
+            raise
+        uri, resource_uri = state_uri, None
+    if resolve_player(runtime.hass, entity_id) != address:
+        raise VerifyError("player_changed")
+    after_uri = state_native_uri(runtime.hass, entity_id)
+    if state_uri != after_uri or (state_uri is not None and uri != state_uri):
+        raise VerifyError("player_changed")
     if runtime.client is not client or identity != (client.state.household_id, client.state.service_id, client.state.account_id, client.state.provider):
         raise VerifyError("session_changed")
     return compare_catalog(payload, uri, resource_uri, identity[1], identity[2])

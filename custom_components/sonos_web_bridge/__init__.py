@@ -37,7 +37,7 @@ from .const import (
     STORAGE_KEY,
     STORAGE_VERSION,
 )
-from . import card_api
+from . import card_api, native_verify
 from .queue_beta import QueueBeta, BetaError
 from .psono import PsonoClient
 from .sonos_web import SonosAuthenticationError, SonosWebClient, SonosWebState
@@ -97,6 +97,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.http.register_view(SonosWebBridgeSearchCardView())
     hass.http.register_view(SonosWebBridgeCardSearchView(runtime))
     hass.http.register_view(SonosWebBridgeCardBrowseView(runtime))
+    hass.http.register_view(SonosWebBridgeNativeVerifyView(runtime))
     hass.http.register_view(SonosWebBridgeQueuePrepareView(runtime))
     hass.http.register_view(SonosWebBridgeQueueCommitView(runtime))
     return True
@@ -575,3 +576,24 @@ class SonosWebBridgeQueueCommitView(_QueueBetaView):
         if set(data) != {"confirmation", "confirmed_active"}:
             raise BetaError("invalid_request")
         return await self.runtime.queue_beta.commit(user, data["confirmation"], data["confirmed_active"])
+
+
+class SonosWebBridgeNativeVerifyView(_BaseView):
+    """Admin-only, read-only verifier, using the registered player identity."""
+    url = "/api/sonos_web_bridge/native_verify"
+    name = "api:sonos_web_bridge:native_verify"
+
+    async def post(self, request):
+        if not _queue_admin(request):
+            return self.json({"status": "admin_required"}, status_code=403)
+        try:
+            if request.content_length is None or not 0 < request.content_length <= 2048:
+                raise native_verify.VerifyError("invalid_request")
+            data = await request.json()
+            if not isinstance(data, dict) or set(data) != {"entity_id", "query"}:
+                raise native_verify.VerifyError("invalid_request")
+            return self.json(await native_verify.verify(self.runtime, data["entity_id"], data["query"]))
+        except native_verify.VerifyError as err:
+            return self.json({"status": str(err)}, status_code=409)
+        except Exception:
+            return self.json({"status": "request_failed"}, status_code=400)

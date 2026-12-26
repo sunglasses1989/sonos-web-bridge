@@ -92,3 +92,15 @@ class VerifyTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.v, "verify", AsyncMock(side_effect=RuntimeError("PRIVATE"))):
             response = await view.post(req)
         self.assertEqual(response[0], {"status": "request_failed"})
+
+    async def test_ha_state_fallback_is_read_only_and_does_not_claim_didl_match(self):
+        uri = "x-sonosapi-hls-static:PRIVATE_TRACK?sid=7&sn=3&flags=1"
+        client = SimpleNamespace(state=SimpleNamespace(household_id="home", service_id="7", account_id="3", provider="youtube_music"))
+        hass = SimpleNamespace(states=SimpleNamespace(get=lambda entity: SimpleNamespace(state="playing", attributes={"media_content_id":uri})), async_add_executor_job=AsyncMock(side_effect=self.v.VerifyError("native_track_missing")))
+        runtime = SimpleNamespace(hass=hass, status=lambda: {"authenticated":True, "provider":"youtube_music"}, async_search=AsyncMock(return_value=self.payload(self.item("PRIVATE_TRACK"))), client=client)
+        with patch.object(self.v,"resolve_player",return_value="192.168.0.10"):
+            report = await self.v.verify(runtime,"media_player.test","sample")
+        self.assertEqual(report["matched_tracks"],1)
+        self.assertFalse(report["resource_uri_matches"])
+        self.assertFalse(report["playback_verified"])
+        self.assertNotIn("PRIVATE",json.dumps(report))

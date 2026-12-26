@@ -48,3 +48,20 @@ class NativeTrackMappingTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class HlsMappingTest(unittest.TestCase):
+    def test_hls_exact_and_missing_didl_distinct(self):
+        track = TrackReference("7", "3", "PRIVATE_OBJECT")
+        uri = "x-sonosapi-hls-static:PRIVATE_OBJECT?sid=7&sn=3&flags=1"
+        confirmed = compare_native_track(uri, uri, track)
+        self.assertEqual(confirmed["object_mapping"], "exact")
+        self.assertTrue(confirmed["resource_uri_matches"])
+        fallback = compare_native_track(uri, None, track)
+        self.assertEqual(fallback["object_mapping"], "exact")
+        self.assertFalse(fallback["resource_uri_matches"])
+        self.assertFalse(fallback["playback_verified"])
+        self.assertNotIn("PRIVATE", json.dumps(fallback))
+        unrelated = uri.replace("PRIVATE_OBJECT", "OTHER")
+        self.assertEqual(compare_native_track(unrelated, None, track)["status"], "unverified")
+        appended = uri.replace("PRIVATE_OBJECT", "PRIVATE_OBJECT.mp4")
+        self.assertEqual(compare_native_track(appended, None, track)["status"], "unverified")

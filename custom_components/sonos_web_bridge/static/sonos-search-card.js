@@ -19,7 +19,7 @@ export function normalizeConfig(config) {
   if (!Array.isArray(entities) || entities.some(entity => typeof entity !== 'string' || !ENTITY.test(entity))) {
     throw new Error('entity oder entities muss gültige media_player-Entitäten enthalten.');
   }
-  return { title: typeof config.title === 'string' ? config.title : 'Sonos Suche', entities: [...new Set(entities)], queue_beta: config.queue_beta === true };
+  return { title: typeof config.title === 'string' ? config.title : 'Sonos Suche', entities: [...new Set(entities)], queue_beta: config.queue_beta === true, native_verify: config.native_verify !== false };
 }
 export function searchRequest(query, personal = false) {
   return { type: 'media_source/search_media', media_content_id: personal ? LIBRARY : ROOT, search_query: query };
@@ -37,6 +37,19 @@ export function requestCardAPI(hass, message, queueBeta = false) {
     }).toString());
   }
   return Promise.reject(new Error('Unsupported dashboard request'));
+}
+export function requestNativeCheck(hass, player, query) {
+  if (hass?.user?.is_admin!==true || typeof player!=='string' || !ENTITY.test(player) || typeof query!=='string' || !query.trim() || query.length>200) return Promise.reject(new Error('Invalid native check'));
+  return hass.callApi('POST','sonos_web_bridge/native_verify',{entity_id:player,query:query.trim()});
+}
+const NATIVE_STATUS=new Set(['no_eligible_tracks','object_mapping_matched','ambiguous_match','no_object_match','unverified','invalid_player','player_not_playing_or_not_sonos','native_address_unavailable','native_metadata_invalid','native_track_missing','native_read_failed','session_changed','player_changed','provider_unavailable','invalid_request','admin_required','request_failed']);
+export function nativeReport(value) {
+  const report={status:NATIVE_STATUS.has(value?.status)?value.status:'request_failed'};
+  for (const k of ['eligible_tracks','matched_tracks']) if (Number.isInteger(value?.[k]) && value[k]>=0 && value[k]<=100) report[k]=value[k];
+  for (const k of ['scheme_verified','resource_uri_matches','parameter_set_verified','numeric_parameters','service_id_matches','account_id_matches','playback_verified']) if (typeof value?.[k]==='boolean') report[k]=value[k];
+  if (['unverified','exact','exact_with_known_extension'].includes(value?.object_mapping)) report.object_mapping=value.object_mapping;
+  if (['.mp4','.m4a','.mp3','.aac','.flac','.ogg'].includes(value?.extension)) report.extension=value.extension;
+  return report;
 }
 export function playable(item) {
   return item?.can_play === true && typeof item.media_content_id === 'string' && item.media_content_id.startsWith(`${PREFIX}track/`);
@@ -147,7 +160,7 @@ const STYLE = `
 label{font-size:12px;color:var(--secondary-text-color);display:block;margin-bottom:5px} button,input,select{font:inherit;color:inherit} button{cursor:pointer} button:disabled{cursor:default;opacity:.45} input,select{width:100%;min-width:0;border:1px solid var(--divider-color,#8886);border-radius:10px;background:var(--card-background-color);padding:11px;outline:none} button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--primary-color);outline-offset:2px} .form{display:flex;gap:8px;align-items:stretch}.form input{flex:1;min-width:0}.btn{border:0;border-radius:10px;background:var(--primary-color,#03a9f4);color:var(--text-primary-color,#fff);padding:0 14px;display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:44px;font-weight:500}.btn.secondary{background:var(--secondary-background-color,#8882);color:var(--primary-text-color)}.btn ha-icon{--mdc-icon-size:19px}.session-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.session-actions[hidden],.filters[hidden],.navigation[hidden],.list[hidden],.message[hidden]{display:none}
 .filters{display:flex;gap:6px;flex-wrap:wrap}.chip{border:1px solid var(--divider-color,#8886);border-radius:20px;background:transparent;padding:7px 12px;font-size:13px;min-height:34px;white-space:nowrap}.chip[aria-pressed=true]{background:var(--primary-color,#03a9f4);border-color:transparent;color:var(--text-primary-color,#fff);font-weight:500}.navigation{display:flex;align-items:center;gap:8px;min-width:0}.navigation .label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}.back{background:none;border:0;border-radius:8px;padding:7px;display:flex;align-items:center;gap:5px;font-size:13px}.back:hover,.item:hover:not(:disabled){background:var(--secondary-background-color,#8881)}
 .message{color:var(--secondary-text-color);font-size:13px;line-height:1.5}.message.error{color:var(--error-color,#b3261e)}.message.success{color:var(--success-color,#268344)}.list{max-height:420px;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:2px;scrollbar-width:thin}.item{display:flex;align-items:center;gap:11px;width:100%;text-align:left;border:0;background:transparent;padding:8px 5px;border-bottom:1px solid var(--divider-color,#8883);min-height:60px;border-radius:6px}.item:last-child{border-bottom:0}.art{display:grid;place-items:center;width:44px;height:44px;flex:0 0 44px;border-radius:8px;background:var(--secondary-background-color,#8882);position:relative;overflow:hidden;color:var(--secondary-text-color)}.art img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}.meta{flex:1;min-width:0;display:grid;gap:4px}.name,.kind{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.name{font-size:14px;font-weight:500}.kind{font-size:12px;color:var(--secondary-text-color)}.action{display:grid;place-items:center;width:36px;height:36px;flex:none;border-radius:50%;background:var(--secondary-background-color,#8882);color:var(--primary-text-color)}.action.play{color:var(--primary-color,#03a9f4)}.action ha-icon{--mdc-icon-size:20px}.count{font-size:12px;color:var(--secondary-text-color);margin-left:auto;flex:none}
-.queue-panel{display:grid;gap:10px;border:1px solid var(--divider-color,#8886);border-radius:12px;padding:12px}.queue-panel .queue-title{font-weight:500;overflow-wrap:anywhere}.queue-panel .queue-review{overflow-wrap:anywhere}.queue-actions{display:flex;gap:8px;flex-wrap:wrap}.queue-check{display:flex;align-items:flex-start;gap:8px;color:inherit;font-size:13px}.queue-check input{width:18px;height:18px;flex:none;margin:1px 0}.queue-panel input[type=password]{font-size:13px}
+.native-panel{display:grid;gap:8px}.native-panel pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:0}.queue-panel{display:grid;gap:10px;border:1px solid var(--divider-color,#8886);border-radius:12px;padding:12px}.queue-panel .queue-title{font-weight:500;overflow-wrap:anywhere}.queue-panel .queue-review{overflow-wrap:anywhere}.queue-actions{display:flex;gap:8px;flex-wrap:wrap}.queue-check{display:flex;align-items:flex-start;gap:8px;color:inherit;font-size:13px}.queue-check input{width:18px;height:18px;flex:none;margin:1px 0}.queue-panel input[type=password]{font-size:13px}
 @media(max-width:420px){.content{padding:12px;gap:12px}.form .btn{padding:0 11px}.search-text{display:none}.heading h2{font-size:18px}.status{font-size:11px}.chip{padding:7px 9px}.item{gap:8px}}
 `;
 
@@ -156,13 +169,13 @@ export class SonosWebBridgeSearchCard extends HTMLElement {
     super(); this.attachShadow({mode:'open'});
     this._filter = 'all'; this._player = ''; this._playing = false;
     this._status = 'loading'; this._statusId = 0; this._actionId = 0; this._notice = '';
-    this._provider = ''; this._personalLibrary = true; this._queueId=0; this._queueItem=null; this._queueConfirmation=null; this._queueBusy=false;
+    this._provider = ''; this._personalLibrary = true; this._queueId=0; this._queueItem=null; this._queueConfirmation=null; this._queueBusy=false; this._nativeBusy=false; this._nativeId=0; this._nativeReport=null;
     this._session = new SearchSession(msg => requestCardAPI(this._hass, msg, this._queueOptIn()), () => this._renderResults());
   }
   static getStubConfig() { return { entities: [] }; }
   setConfig(config) {
     this._config = normalizeConfig(config);
-    this._clearQueue();
+    this._clearQueue(); this._clearNative();
     if (!this._config.entities.includes(this._player)) this._player = this._config.entities[0] ?? '';
     this._mount(); this._updatePlayers(); this._renderStatus(); this._renderResults();
   }
@@ -170,13 +183,14 @@ export class SonosWebBridgeSearchCard extends HTMLElement {
     const first = !this._hass;
     this._hass = hass;
     if (!this._queueOptIn() && this._queueItem) this._clearQueue();
+    if (!this._nativeEnabled() && this._nativeReport) this._clearNative();
     this._updatePlayers();
     if (first && this.isConnected) this._refreshStatus();
   }
   getCardSize() { return this._session.visible.length ? 8 : 4; }
   getGridOptions() { return { columns: 12, rows: 'auto', min_columns: 6 }; }
   connectedCallback() { if (this._hass) this._refreshStatus(); }
-  disconnectedCallback() { this._clearQueue(); this._statusId++; this._actionId++; this._session.reset(); this._playing = false; this._loginBusy = false; this._notice = ''; if (this._mounted) { this._input.value = ''; this._renderResults(); } }
+  disconnectedCallback() { this._clearQueue(); this._clearNative(); this._statusId++; this._actionId++; this._session.reset(); this._playing = false; this._loginBusy = false; this._notice = ''; if (this._mounted) { this._input.value = ''; this._renderResults(); } }
   _mount() {
     if (this._mounted) { this._heading.textContent = this._config.title; return; }
     this._mounted = true;
@@ -189,6 +203,11 @@ export class SonosWebBridgeSearchCard extends HTMLElement {
       <div class="filters" aria-label="Suchergebnisse filtern" hidden></div>
       <div class="navigation" hidden><button class="back" type="button"><ha-icon icon="mdi:arrow-left" aria-hidden="true"></ha-icon>Zurück</button><span class="label"></span><span class="count"></span></div>
       <div class="message summary" role="status" aria-live="polite"></div><div class="message notice" role="status" hidden></div>
+      <div class="native-panel" hidden>
+        <button type="button" class="btn secondary native-check">Laufenden Titel abgleichen</button>
+        <pre class="message native-report" hidden></pre>
+        <button type="button" class="btn secondary native-copy" hidden>Bericht kopieren</button>
+      </div>
       <div class="queue-panel" hidden>
         <div class="queue-title"></div><div class="message">Queue-Beta: Nur eine soeben in Sonos Web beobachtete Append-Adresse verwenden. Keine Header, Cookies oder Tokens einfügen.</div>
         <div class="queue-entry"><label for="queue-path">Aktueller Append-Request-Pfad</label><input id="queue-path" type="password" autocomplete="off" maxlength="4096" placeholder="/api/content/v1/groups/…/resources?position=-1"></div>
@@ -203,6 +222,13 @@ export class SonosWebBridgeSearchCard extends HTMLElement {
     this._select=$('select'); this._playerField=$('.player-field'); this._input=$('input[type=search]'); this._summary=$('.summary'); this._list=$('.list');
     this._filters=$('.filters'); this._navigation=$('.navigation'); this._navLabel=$('.navigation .label'); this._count=$('.count');
     this._source=$('.source'); this._statusLabel=$('.status-label'); this._dot=$('.dot'); this._sessionActions=$('.session-actions'); this._login=$('.login'); this._retry=$('.retry'); this._noticeEl=$('.notice');
+    this._nativePanel=$('.native-panel'); this._nativeCheck=$('.native-check'); this._nativeText=$('.native-report'); this._nativeCopy=$('.native-copy');
+    this._nativeCheck.addEventListener('click',()=>this._checkNative());
+    this._nativeCopy.addEventListener('click',async()=>{
+      if (!this._nativeReport) return;
+      try { await navigator.clipboard.writeText(JSON.stringify(this._nativeReport,null,2)); this._nativeCopy.textContent='Kopiert'; }
+      catch { this._nativeCopy.textContent='Bericht bitte markieren und kopieren'; }
+    });
     this._queuePanel=$('.queue-panel'); this._queueTitle=$('.queue-title'); this._queueEntry=$('.queue-entry');
     this._queuePath=$('#queue-path'); this._queueReview=$('.queue-review'); this._queueCheck=$('.queue-check');
     this._queueChecked=this._queueCheck.querySelector('input'); this._queuePrepare=$('.queue-prepare'); this._queueCommit=$('.queue-commit'); this._queueCancel=$('.queue-cancel');
@@ -210,7 +236,7 @@ export class SonosWebBridgeSearchCard extends HTMLElement {
     this._queueCommit.addEventListener('click',()=>this._commitQueue());
     this._queueCancel.addEventListener('click',()=>this._clearQueue());
     this._queueChecked.addEventListener('change',()=>{this._queueCommit.disabled=!this._queueChecked.checked||this._queueBusy;});
-    this._select.addEventListener('change', () => { this._player = this._select.value; this._notice = ''; this._updatePlayers(); this._renderResults(); });
+    this._select.addEventListener('change', () => { this._player = this._select.value; this._clearNative(); this._notice = ''; this._updatePlayers(); this._renderResults(); });
     $('form').addEventListener('submit', e => { e.preventDefault(); this._submit(); });
     $('.back').addEventListener('click', () => { if (this._queueBusy) return; this._clearQueue(); this._notice=''; this._session.back(); });
     this._login.addEventListener('click', () => this._manualLogin());
@@ -276,7 +302,7 @@ export class SonosWebBridgeSearchCard extends HTMLElement {
   async _submit() {
     if (!this._hass) return;
     if (this._queueBusy) return;
-    this._clearQueue(); this._filter='all'; this._notice=''; this._list.scrollTop=0;
+    this._clearQueue(); this._clearNative(); this._filter='all'; this._notice=''; this._list.scrollTop=0;
     const running=this._session.search(this._input.value, this._personalLibrary);
     const id=this._session.searchId;
     await running;
@@ -293,7 +319,21 @@ export class SonosWebBridgeSearchCard extends HTMLElement {
     } catch { if (id===this._actionId && searchId===this._session.searchId && navId===this._session.navId && player===this._player) { this._notice='Wiedergabe fehlgeschlagen. Sonos und Verbindung prüfen.'; this._noticeError=true; } }
     finally { if (id===this._actionId) { this._playing=false; this._renderResults(); } }
   }
-  _queueOptIn() { return this._config?.queue_beta===true && this._hass?.user?.is_admin===true; }
+  _nativeEnabled() { return this._config?.native_verify===true && this._hass?.user?.is_admin===true && this._provider==='YouTube Music' && this._status==='on'; }
+  _clearNative() { this._nativeId++; this._nativeReport=null; this._nativeBusy=false; }
+  async _checkNative() {
+    if (!this._nativeEnabled() || this._nativeBusy || !this._playerAvailable || !this._session.query) return;
+    const id=++this._nativeId; this._nativeBusy=true; this._nativeReport=null; this._renderResults();
+    try {
+      const report=await requestNativeCheck(this._hass,this._player,this._session.query);
+      if (id===this._nativeId) this._nativeReport=nativeReport(report);
+    } catch (error) {
+      if (id===this._nativeId) this._nativeReport=nativeReport(error?.body??error?.data??{});
+    } finally {
+      if (id===this._nativeId) { this._nativeBusy=false; this._renderResults(); }
+    }
+  }
+  _queueOptIn() { return this._config?.native_verify===false && this._config?.queue_beta===true && this._hass?.user?.is_admin===true; }
   _queueEnabled() { return this._queueOptIn() && this._provider==='YouTube Music' && this._status==='on'; }
   _clearQueue() {
     this._queueId++; this._queueItem=null; this._queueConfirmation=null; this._queueBusy=false;
@@ -360,6 +400,15 @@ export class SonosWebBridgeSearchCard extends HTMLElement {
     else summary=`${items.length} Treffer für „${s.query}“`;
     if (this._provider==='YouTube Music' && items.length && !s.loading) summary += this._queueEnabled()?' · Queue-Beta: '+items.filter(queueable).length+' verifizierte Track-Referenzen; nur Anhängen.':' · Wiedergabe wird noch geprüft.';
     this._summary.textContent=summary; this._summary.hidden=!summary; this._summary.className=`message summary${error?' error':''}`;
+    if (this._nativePanel) {
+      this._nativePanel.hidden=!(this._nativeEnabled() && s.query && !folder && !s.loading && items.length);
+      this._nativeCheck.disabled=this._nativeBusy || !this._playerAvailable;
+      this._nativeCheck.textContent=this._nativeBusy?'Abgleich läuft …':'Laufenden Titel abgleichen';
+      this._nativeText.hidden=!this._nativeReport;
+      this._nativeText.textContent=this._nativeReport?JSON.stringify(this._nativeReport,null,2):'';
+      this._nativeCopy.hidden=!this._nativeReport;
+      this._nativeCopy.textContent='Bericht kopieren';
+    }
     this._noticeEl.textContent=this._notice; this._noticeEl.hidden=!this._notice; this._noticeEl.className=`message notice${this._noticeError?' error':''}`;
     // Preserve keyboard focus and scroll when asynchronous personal matches arrive.
     const active=this.shadowRoot.activeElement?.dataset?.itemId;

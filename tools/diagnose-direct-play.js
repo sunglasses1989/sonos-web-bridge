@@ -129,20 +129,79 @@
       target.WebSocket.prototype.send=wsWrap;
       timer=target.setTimeout(stop,limitMs);
     }catch{stop();return null;}
-    return {stop};
+    return {stop, count:()=>events.length};
   };
-  if(typeof module==='object'&&module.exports){module.exports=install;return;}
-  // Browser-only entry. No loading of any external code.
+  // Self-contained UI; the diagnostic is not started until the operator clicks Start.
+  function mount(target) {
+    const doc=target.document;
+    if(target.location.origin!=='https://play.sonos.com'||!doc?.body) return null;
+    target.sonosDirectPlayProbe?.stop?.();
+    doc.getElementById('sonos-direct-probe-panel')?.remove();
+    const host=doc.createElement('div');
+    host.id='sonos-direct-probe-panel';
+    const root=host.attachShadow({mode:'open'});
+    root.innerHTML=`<style>
+      :host{position:fixed;right:12px;top:12px;z-index:2147483647;width:min(350px,calc(100vw - 24px));font:14px system-ui;color:#f5f5f5}section{background:#212121;border:1px solid #646464;border-radius:12px;padding:14px;box-shadow:0 8px 24px #0008}h2{margin:0;font-size:16px}p{margin:8px 0;line-height:1.4}button{border:0;border-radius:7px;background:#007e99;color:white;padding:9px 12px;font:inherit;cursor:pointer}button.secondary{background:#444}button:disabled{opacity:.5;cursor:default}.actions{display:flex;gap:7px;flex-wrap:wrap}textarea{width:100%;box-sizing:border-box;min-height:140px;max-height:40vh;margin:8px 0;background:#151515;border:1px solid #555;color:white;border-radius:6px;padding:8px;font:11px monospace} [hidden]{display:none!important}
+    </style><section aria-label="Sonos Direktwiedergabe Diagnose">
+      <h2>Sonos Direktwiedergabe – Diagnose</h2>
+      <p id="status" role="status">Bereit. Wähle zuerst einen neuen Suchtreffer in Sonos Web.</p>
+      <div class="actions"><button id="start">Beobachtung starten</button><button id="finish" hidden>Bericht anzeigen</button><button id="close" class="secondary">Schliessen</button></div>
+      <textarea id="report" readonly hidden aria-label="Anonymisierter JSON-Bericht"></textarea>
+      <div class="actions"><button id="copy" hidden>Bericht kopieren</button><button id="save" class="secondary" hidden>JSON speichern</button></div>
+    </section>`;
+    doc.body.append(host);
+    const $=id=>root.getElementById(id);
+    const status=$('status'), start=$('start'), finish=$('finish'), close=$('close'), report=$('report'), copy=$('copy'), save=$('save');
+    let observer=null, ticker=null, finished=false;
+    const show=result=>{
+      finished=true;
+      if(ticker!==null) target.clearInterval(ticker);
+      ticker=null;
+      if(target.sonosDirectPlayProbe===observer) delete target.sonosDirectPlayProbe;
+      report.value=JSON.stringify(result,null,2);
+      report.hidden=false;finish.hidden=true;copy.hidden=false;save.hidden=false;start.hidden=false;
+      start.textContent='Neue Beobachtung';
+      status.textContent='Fertig: '+result.eventCount+' anonymisierte Ereignisse. Auch 0 Ereignisse sind ein gültiges Diagnoseergebnis.';
+      console.log('SONOS-DIRECT-REPORT '+report.value);
+    };
+    start.addEventListener('click',()=>{
+      if(observer&&!finished)return;
+      finished=false;report.value='';report.hidden=true;copy.hidden=true;save.hidden=true;start.hidden=true;finish.hidden=false;
+      const started=Date.now();
+      observer=install(target,show,120000);
+      if(!observer){status.textContent='Diagnose konnte nicht gestartet werden.';start.hidden=false;finish.hidden=true;return;}
+      target.sonosDirectPlayProbe=observer;
+      const update=()=>{
+        const left=Math.max(0,Math.ceil((120000-(Date.now()-started))/1000));
+        status.textContent='Läuft: '+observer.count()+' Ereignisse, '+left+' s. Jetzt den neuen Suchtreffer direkt abspielen. Danach «Bericht anzeigen».';
+      };
+      update();ticker=target.setInterval(update,1000);
+    });
+    finish.addEventListener('click',()=>observer?.stop());
+    close.addEventListener('click',()=>{
+      if(observer&&!finished)observer.stop();
+      if(ticker!==null)target.clearInterval(ticker);
+      host.remove();
+    });
+    copy.addEventListener('click',async()=>{
+      if(!report.value)return;
+      try{await target.navigator.clipboard.writeText(report.value);status.textContent='Anonymisierter Bericht kopiert.';}
+      catch{report.focus();report.select();status.textContent='Text markiert. Bitte Ctrl+C drücken.';}
+    });
+    save.addEventListener('click',()=>{
+      if(!report.value)return;
+      const blob=new target.Blob([report.value],{type:'application/json'});
+      const url=target.URL.createObjectURL(blob);
+      const a=doc.createElement('a');
+      a.href=url;a.download='sonos-direct-play-anonymisiert.json';
+      doc.body.append(a);a.click();a.remove();
+      target.setTimeout(()=>target.URL.revokeObjectURL(url),1000);
+    });
+    return host;
+  }
+  if(typeof module==='object'&&module.exports){module.exports=install;module.exports.mount=mount;return;}
   if(typeof window!=='object'||window.location.origin!=='https://play.sonos.com') {
     console.log('SONOS-DIRECT: Bitte nur im eigenen angemeldeten play.sonos.com-Tab starten.');return;
   }
-  if(window.sonosDirectPlayProbe?.stop){window.sonosDirectPlayProbe.stop();}
-  const observer=install(window, report=>{
-    delete window.sonosDirectPlayProbe;
-    console.log('SONOS-DIRECT-REPORT '+JSON.stringify(report,null,2));
-  });
-  if(observer){
-    window.sonosDirectPlayProbe=observer;
-    console.log('SONOS-DIRECT: Jetzt EINEN bisher nicht ausgewählten Suchtreffer normal direkt abspielen. Danach sonosDirectPlayProbe.stop() eingeben. Beobachtung endet nach 45 Sekunden automatisch.');
-  }
+  mount(window);
 })();

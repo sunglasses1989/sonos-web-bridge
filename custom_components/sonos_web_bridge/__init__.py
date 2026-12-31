@@ -38,6 +38,7 @@ from .const import (
     STORAGE_VERSION,
 )
 from . import card_api, native_verify
+from .native_play import NativePlay
 from .queue_beta import QueueBeta, BetaError
 from .psono import PsonoClient
 from .sonos_web import SonosAuthenticationError, SonosWebClient, SonosWebState
@@ -98,6 +99,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.http.register_view(SonosWebBridgeCardSearchView(runtime))
     hass.http.register_view(SonosWebBridgeCardBrowseView(runtime))
     hass.http.register_view(SonosWebBridgeNativeVerifyView(runtime))
+    hass.http.register_view(SonosWebBridgeNativePlayView(runtime))
     hass.http.register_view(SonosWebBridgeQueuePrepareView(runtime))
     hass.http.register_view(SonosWebBridgeQueueCommitView(runtime))
     return True
@@ -123,6 +125,7 @@ class SonosWebBridgeRuntime:
         self.client = SonosWebClient(self._session, state)
         self._refresh_lock = asyncio.Lock()
         self.queue_beta = QueueBeta(self)
+        self.native_play = NativePlay(self)
         self._last_refresh: dict[str, Any] = {}
         self._unsub_refresh = None
 
@@ -136,6 +139,7 @@ class SonosWebBridgeRuntime:
     async def async_stop(self) -> None:
         """Stop periodic refresh."""
         self.queue_beta.clear()
+        self.native_play.clear()
         await self.client.stop_library()
         if self._unsub_refresh:
             self._unsub_refresh()
@@ -160,6 +164,7 @@ class SonosWebBridgeRuntime:
         await self.store.async_save(state.as_dict())
         previous, self.client = self.client, candidate
         self.queue_beta.clear()
+        self.native_play.clear()
         await previous.stop_library()
         return status
 
@@ -507,7 +512,8 @@ class SonosWebBridgeCardSearchView(_BaseView):
         try:
             return self.json(await card_api.search(
                 self.runtime, request.query.get("q", ""), request.query.get("personal") == "1",
-                queue_user=_queue_admin(request) if request.query.get("queue_beta") == "1" else None
+                queue_user=_queue_admin(request) if request.query.get("queue_beta") == "1" else None,
+                direct_user=_queue_admin(request) if request.query.get("direct_play") == "1" else None
             ))
         except ValueError:
             return self.json_message("Invalid search request", status_code=400)
@@ -525,7 +531,8 @@ class SonosWebBridgeCardBrowseView(_BaseView):
     async def get(self, request: web.Request) -> web.Response:
         try:
             return self.json(await card_api.browse(self.runtime, request.query.get("media_id", ""),
-                queue_user=_queue_admin(request) if request.query.get("queue_beta") == "1" else None))
+                queue_user=_queue_admin(request) if request.query.get("queue_beta") == "1" else None,
+                direct_user=_queue_admin(request) if request.query.get("direct_play") == "1" else None))
         except ValueError:
             return self.json_message("Invalid browse request", status_code=400)
         except Exception as err:
@@ -597,3 +604,17 @@ class SonosWebBridgeNativeVerifyView(_BaseView):
             return self.json({"status": str(err)}, status_code=409)
         except Exception:
             return self.json({"status": "request_failed"}, status_code=400)
+
+
+class SonosWebBridgeNativePlayView(_QueueBetaView):
+    """Admin-only, one-shot native direct-play attempt; fixed status codes."""
+    url = "/api/sonos_web_bridge/native_play"
+    name = "api:sonos_web_bridge:native_play"
+
+    async def operation(self, user, data):
+        if set(data) != {"track_token", "entity_id", "group_members"}:
+            raise BetaError("invalid_request")
+        try:
+            return await self.runtime.native_play.play(user, data["track_token"], data["entity_id"], data["group_members"])
+        except native_verify.VerifyError as err:
+            raise BetaError(str(err)) from None

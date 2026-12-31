@@ -100,7 +100,7 @@ def item_row(item: dict, provider: str, kind: str | None = None) -> dict | None:
     }
 
 
-def catalog_rows(payload: dict, provider: str, issue=None) -> list[dict]:
+def catalog_rows(payload: dict, provider: str, issue=None, direct=None) -> list[dict]:
     rows = []
     for key, kind in CLASSES.items():
         resources = _dict(payload.get(key)).get("resources")
@@ -114,11 +114,15 @@ def catalog_rows(payload: dict, provider: str, issue=None) -> list[dict]:
                         token = issue(item, row["title"])
                         if token:
                             row["queue_token"] = token
+                    if direct and provider == YOUTUBE and kind == "track":
+                        token = direct(item, row["title"])
+                        if token:
+                            row["play_token"] = token
                     rows.append(row)
     return rows
 
 
-def _rows(items: Any, provider: str, issue=None) -> list[dict]:
+def _rows(items: Any, provider: str, issue=None, direct=None) -> list[dict]:
     if not isinstance(items, list):
         return []
     rows = []
@@ -128,6 +132,10 @@ def _rows(items: Any, provider: str, issue=None) -> list[dict]:
                 token = issue(item, row["title"])
                 if token:
                     row["queue_token"] = token
+            if direct and provider == YOUTUBE and row["media_class"] == "track":
+                token = direct(item, row["title"])
+                if token:
+                    row["play_token"] = token
             rows.append(row)
     return rows
 
@@ -147,7 +155,7 @@ def _provider(runtime) -> str:
     return YOUTUBE if runtime.status().get("provider") == YOUTUBE else APPLE
 
 
-async def search(runtime, query: str, personal: bool = False, *, queue_user=None) -> dict:
+async def search(runtime, query: str, personal: bool = False, *, queue_user=None, direct_user=None) -> dict:
     """Return a bounded, normalized result. No raw Sonos response data."""
     query = query.strip()
     if not query or len(query) > 200 or any(ord(c) < 32 for c in query):
@@ -164,7 +172,8 @@ async def search(runtime, query: str, personal: bool = False, *, queue_user=None
     # Refresh can select a provider after the request began.
     provider = _provider(runtime)
     issue = (lambda item, title: runtime.queue_beta.issue(queue_user, item, title)) if queue_user and provider == YOUTUBE else None
-    hits = catalog_rows(_dict(result), provider, issue)
+    direct = (lambda item, title: runtime.native_play.issue(direct_user, item, title)) if direct_user and provider == YOUTUBE else None
+    hits = catalog_rows(_dict(result), provider, issue, direct)
     if provider == YOUTUBE:
         return {"result": hits}
     library = await runtime.async_library_search(query, PAGE_SIZE, wait=not hits)
@@ -195,7 +204,7 @@ def _resources(payload: dict) -> tuple[list, int]:
     return result, count
 
 
-async def browse(runtime, media_id: str, *, queue_user=None) -> dict:
+async def browse(runtime, media_id: str, *, queue_user=None, direct_user=None) -> dict:
     if not isinstance(media_id, str) or len(media_id) > 8192 or not media_id.startswith(PREFIX):
         raise ValueError("Invalid media ID")
     provider = _provider(runtime)
@@ -225,7 +234,8 @@ async def browse(runtime, media_id: str, *, queue_user=None) -> dict:
         raise ValueError("Provider changed")
     items, total = _resources(_dict(payload))
     issue = (lambda item, title: runtime.queue_beta.issue(queue_user, item, title)) if queue_user and provider == YOUTUBE else None
-    rows = _rows(items, provider, issue)
+    direct = (lambda item, title: runtime.native_play.issue(direct_user, item, title)) if direct_user and provider == YOUTUBE else None
+    rows = _rows(items, provider, issue, direct)
     if provider == APPLE and items and offset + len(items) < total:
         rows.append({
             "media_content_id": _folder(provider, object_id, title, offset + len(items)),

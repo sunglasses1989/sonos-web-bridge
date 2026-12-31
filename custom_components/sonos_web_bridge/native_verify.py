@@ -35,14 +35,14 @@ def private_address(url):
         raise VerifyError("native_address_unavailable") from None
 
 
-def resolve_player(hass, entity_id):
+def resolve_player(hass, entity_id, *, require_playing=True):
     """Only use the selected registered Sonos media player's Visit URL."""
     if not isinstance(entity_id, str) or not ENTITY.fullmatch(entity_id):
         raise VerifyError("invalid_player")
     from homeassistant.helpers import entity_registry, device_registry
     entry = entity_registry.async_get(hass).async_get(entity_id)
     state = hass.states.get(entity_id)
-    if not entry or entry.platform != "sonos" or not entry.device_id or not state or state.state != "playing":
+    if not entry or entry.platform != "sonos" or not entry.device_id or not state or state.state in ("unavailable", "unknown") or (require_playing and state.state != "playing"):
         raise VerifyError("player_not_playing_or_not_sonos")
     device = device_registry.async_get(hass).async_get(entry.device_id)
     if not device or not entry.config_entry_id or entry.config_entry_id not in device.config_entries:

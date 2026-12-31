@@ -1,10 +1,48 @@
-/** Sonos Web Bridge dashboard card — v0.3.2. No external dependencies. */
+/** Sonos Web Bridge dashboard card — v0.3.3-dev group control. No external dependencies. */
 const PREFIX = 'media-source://sonos_web_bridge/';
 const ROOT = `${PREFIX}music`;
 const LIBRARY = `${ROOT}/library_search`;
 const CLASSES = { track: 'Titel', album: 'Album', artist: 'Künstler', playlist: 'Playlist', directory: 'Ordner', app: 'Quelle' };
 const FILTERS = [['all','Alle'], ['track','Titel'], ['album','Alben'], ['artist','Künstler'], ['playlist','Playlists']];
 const ENTITY = /^media_player\.[a-z0-9_]+$/;
+export const GROUP_ALL = '__all_sonos__';
+const isAvailable = state => Boolean(state) && !['unavailable','unknown'].includes(state.state);
+// HA exposes the coordinator first in Sonos group_members. A group with
+// non-selected rooms is never silently modified or used for playback.
+export function groupPlan(states, entities) {
+  if (!Array.isArray(entities) || entities.length < 2 || entities.length > 32 ||
+      new Set(entities).size !== entities.length || entities.some(id=>typeof id!=='string'||!ENTITY.test(id)||!isAvailable(states?.[id]))) throw new Error('group_unavailable');
+  const groups=entities.map(id=>{
+    const members=states[id].attributes?.group_members;
+    if (!Array.isArray(members)||!members.length||!members.includes(id)||
+        new Set(members).size!==members.length||members.some(member=>!entities.includes(member))) throw new Error('group_unverified');
+    return members;
+  });
+  // Verify each reported group is internally consistent before changing topology.
+  for (const members of groups) for (const id of members) {
+    const other=groups[entities.indexOf(id)];
+    if (members[0]!==other[0]||members.length!==other.length||members.some(m=>!other.includes(m))) throw new Error('group_unverified');
+  }
+  if (groups[0].length===entities.length) return {coordinator:groups[0][0],members:[],ready:true};
+  // Preserve already playing content when grouping separate rooms.
+  const leader=entities.find(id=>states[id].state==='playing')??entities.find(id=>states[id].state==='paused')??entities[0];
+  const coordinator=groups[entities.indexOf(leader)][0];
+  const members=entities.filter(id=>!groups[entities.indexOf(leader)].includes(id));
+  return {coordinator,members,ready:false};
+}
+export async function ensureGroup(getHass, entities, wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))) {
+  let plan=groupPlan(getHass().states,entities);
+  if (plan.ready) return plan.coordinator;
+  const coordinator=plan.coordinator;
+  // A join is a single HA-authorized action; never retry a write.
+  await getHass().callService('media_player','join',{entity_id:coordinator,group_members:plan.members});
+  for (let i=0;i<40;i++) {
+    try { plan=groupPlan(getHass().states,entities); if(plan.ready && plan.coordinator===coordinator) return coordinator; }
+    catch { /* HA state events may arrive individually. */ }
+    await wait(250);
+  }
+  throw new Error('group_not_confirmed');
+}
 const safeItems = items => Array.isArray(items) ? items.filter(item => item && typeof item.media_content_id === 'string' && item.media_content_id.startsWith(PREFIX)) : [];
 export function mergeItems(first, second) {
   const seen = new Set();
@@ -19,13 +57,13 @@ export function normalizeConfig(config) {
   if (!Array.isArray(entities) || entities.some(entity => typeof entity !== 'string' || !ENTITY.test(entity))) {
     throw new Error('entity oder entities muss gültige media_player-Entitäten enthalten.');
   }
-  return { title: typeof config.title === 'string' ? config.title : 'Sonos Suche', entities: [...new Set(entities)], queue_beta: config.queue_beta === true, native_verify: config.native_verify !== false };
+  return { title: typeof config.title === 'string' ? config.title : 'Sonos Suche', entities: [...new Set(entities)], queue_beta: config.queue_beta === true && config.native_verify === false, native_verify: config.native_verify === true, group_all: config.group_all !== false };
 }
 export function searchRequest(query, personal = false) {
   return { type: 'media_source/search_media', media_content_id: personal ? LIBRARY : ROOT, search_query: query };
 }
-export function requestCardAPI(hass, message, queueBeta = false) {
-  const optIn = queueBeta === true ? {queue_beta:'1'} : {};
+export function requestCardAPI(hass, message, queueBeta = false, directPlay = false) {
+  const optIn = queueBeta === true ? {queue_beta:'1'} : directPlay===true ? {direct_play:'1'} : {};
   if (message.type === 'media_source/search_media' && [ROOT, LIBRARY].includes(message.media_content_id)) {
     return hass.callApi('GET', 'sonos_web_bridge/card/search?' + new URLSearchParams({
       q: message.search_query, personal: message.media_content_id === LIBRARY ? '1' : '0', ...optIn
@@ -53,6 +91,15 @@ export function nativeReport(value) {
 }
 export function playable(item) {
   return item?.can_play === true && typeof item.media_content_id === 'string' && item.media_content_id.startsWith(`${PREFIX}track/`);
+}
+export function directPlayable(item) {
+  return item?.media_class==='track' && typeof item.media_content_id==='string'
+    && item.media_content_id.startsWith(PREFIX+'youtube_music/track/')
+    && typeof item.play_token==='string' && /^[A-Za-z0-9_-]{43}$/.test(item.play_token);
+}
+export function requestNativePlay(hass,item,player,members=[player]) {
+  if (hass?.user?.is_admin!==true||!directPlayable(item)||typeof player!=='string'||!ENTITY.test(player)||!Array.isArray(members)||!members.includes(player)||members.some(id=>!ENTITY.test(id))) return Promise.reject(new Error('invalid_request'));
+  return hass.callApi('POST','sonos_web_bridge/native_play',{track_token:item.play_token,entity_id:player,group_members:members});
 }
 export function queueable(item) {
   return item?.media_class === 'track' && typeof item.media_content_id === 'string' && item.media_content_id.startsWith(PREFIX+'youtube_music/track/')
@@ -160,7 +207,7 @@ const STYLE = `
 label{font-size:12px;color:var(--secondary-text-color);display:block;margin-bottom:5px} button,input,select{font:inherit;color:inherit} button{cursor:pointer} button:disabled{cursor:default;opacity:.45} input,select{width:100%;min-width:0;border:1px solid var(--divider-color,#8886);border-radius:10px;background:var(--card-background-color);padding:11px;outline:none} button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--primary-color);outline-offset:2px} .form{display:flex;gap:8px;align-items:stretch}.form input{flex:1;min-width:0}.btn{border:0;border-radius:10px;background:var(--primary-color,#03a9f4);color:var(--text-primary-color,#fff);padding:0 14px;display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:44px;font-weight:500}.btn.secondary{background:var(--secondary-background-color,#8882);color:var(--primary-text-color)}.btn ha-icon{--mdc-icon-size:19px}.session-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.session-actions[hidden],.filters[hidden],.navigation[hidden],.list[hidden],.message[hidden]{display:none}
 .filters{display:flex;gap:6px;flex-wrap:wrap}.chip{border:1px solid var(--divider-color,#8886);border-radius:20px;background:transparent;padding:7px 12px;font-size:13px;min-height:34px;white-space:nowrap}.chip[aria-pressed=true]{background:var(--primary-color,#03a9f4);border-color:transparent;color:var(--text-primary-color,#fff);font-weight:500}.navigation{display:flex;align-items:center;gap:8px;min-width:0}.navigation .label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}.back{background:none;border:0;border-radius:8px;padding:7px;display:flex;align-items:center;gap:5px;font-size:13px}.back:hover,.item:hover:not(:disabled){background:var(--secondary-background-color,#8881)}
 .message{color:var(--secondary-text-color);font-size:13px;line-height:1.5}.message.error{color:var(--error-color,#b3261e)}.message.success{color:var(--success-color,#268344)}.list{max-height:420px;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:2px;scrollbar-width:thin}.item{display:flex;align-items:center;gap:11px;width:100%;text-align:left;border:0;background:transparent;padding:8px 5px;border-bottom:1px solid var(--divider-color,#8883);min-height:60px;border-radius:6px}.item:last-child{border-bottom:0}.art{display:grid;place-items:center;width:44px;height:44px;flex:0 0 44px;border-radius:8px;background:var(--secondary-background-color,#8882);position:relative;overflow:hidden;color:var(--secondary-text-color)}.art img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}.meta{flex:1;min-width:0;display:grid;gap:4px}.name,.kind{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.name{font-size:14px;font-weight:500}.kind{font-size:12px;color:var(--secondary-text-color)}.action{display:grid;place-items:center;width:36px;height:36px;flex:none;border-radius:50%;background:var(--secondary-background-color,#8882);color:var(--primary-text-color)}.action.play{color:var(--primary-color,#03a9f4)}.action ha-icon{--mdc-icon-size:20px}.count{font-size:12px;color:var(--secondary-text-color);margin-left:auto;flex:none}
-.native-panel{display:grid;gap:8px}.native-panel pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:0}.queue-panel{display:grid;gap:10px;border:1px solid var(--divider-color,#8886);border-radius:12px;padding:12px}.queue-panel .queue-title{font-weight:500;overflow-wrap:anywhere}.queue-panel .queue-review{overflow-wrap:anywhere}.queue-actions{display:flex;gap:8px;flex-wrap:wrap}.queue-check{display:flex;align-items:flex-start;gap:8px;color:inherit;font-size:13px}.queue-check input{width:18px;height:18px;flex:none;margin:1px 0}.queue-panel input[type=password]{font-size:13px}
+.player-field .group-current,.player-field .resume-current{width:100%;margin-top:8px}.player-field .group-status{margin-top:6px}.native-panel{display:grid;gap:8px}.native-panel pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:0}.queue-panel{display:grid;gap:10px;border:1px solid var(--divider-color,#8886);border-radius:12px;padding:12px}.queue-panel .queue-title{font-weight:500;overflow-wrap:anywhere}.queue-panel .queue-review{overflow-wrap:anywhere}.queue-actions{display:flex;gap:8px;flex-wrap:wrap}.queue-check{display:flex;align-items:flex-start;gap:8px;color:inherit;font-size:13px}.queue-check input{width:18px;height:18px;flex:none;margin:1px 0}.queue-panel input[type=password]{font-size:13px}
 @media(max-width:420px){.content{padding:12px;gap:12px}.form .btn{padding:0 11px}.search-text{display:none}.heading h2{font-size:18px}.status{font-size:11px}.chip{padding:7px 9px}.item{gap:8px}}
 `;
 
@@ -170,13 +217,14 @@ export class SonosWebBridgeSearchCard extends HTMLElement {
     this._filter = 'all'; this._player = ''; this._playing = false;
     this._status = 'loading'; this._statusId = 0; this._actionId = 0; this._notice = '';
     this._provider = ''; this._personalLibrary = true; this._queueId=0; this._queueItem=null; this._queueConfirmation=null; this._queueBusy=false; this._nativeBusy=false; this._nativeId=0; this._nativeReport=null;
-    this._session = new SearchSession(msg => requestCardAPI(this._hass, msg, this._queueOptIn()), () => this._renderResults());
+    this._session = new SearchSession(msg => requestCardAPI(this._hass, msg, this._queueOptIn(), this._hass?.user?.is_admin===true), () => this._renderResults());
   }
   static getStubConfig() { return { entities: [] }; }
   setConfig(config) {
-    this._config = normalizeConfig(config);
+    this._actionId++; this._playing=false; this._config = normalizeConfig(config);
     this._clearQueue(); this._clearNative();
-    if (!this._config.entities.includes(this._player)) this._player = this._config.entities[0] ?? '';
+    if (this._config.group_all && this._config.entities.length>1) this._player=GROUP_ALL;
+    else if (!this._config.entities.includes(this._player)) this._player=this._config.entities[0]??'';
     this._mount(); this._updatePlayers(); this._renderStatus(); this._renderResults();
   }
   set hass(hass) {
@@ -198,7 +246,7 @@ export class SonosWebBridgeSearchCard extends HTMLElement {
     this.shadowRoot.innerHTML = `<style>${STYLE}</style><ha-card><div class="content">
       <div class="heading"><div><h2></h2><div class="source">Musik über Sonos</div></div><div class="status" role="status"><span class="dot"></span><span class="status-label"></span></div></div>
       <div class="session-actions" hidden><button class="btn secondary login" type="button">Sonos anmelden</button><button class="btn secondary retry" type="button">Verbindung prüfen</button></div>
-      <div class="player-field"><label for="player">Wiedergabe auf</label><select id="player" aria-label="Sonos Lautsprecher"></select></div>
+      <div class="player-field"><label for="player">Wiedergabe auf</label><select id="player" aria-label="Sonos Lautsprecher"></select><button class="btn secondary group-current" type="button" hidden>Lautsprecher jetzt gruppieren</button><button class="btn secondary resume-current" type="button" hidden>▶ Aktuelle Sonos-Wiedergabe fortsetzen</button><div class="message group-status" role="status" hidden></div></div>
       <form class="form" role="search"><input type="search" placeholder="Titel, Künstler, Album …" aria-label="Musik suchen" maxlength="200" autocomplete="off"><button class="btn search" type="submit" aria-label="Suchen"><ha-icon icon="mdi:magnify" aria-hidden="true"></ha-icon><span class="search-text">Suchen</span></button></form>
       <div class="filters" aria-label="Suchergebnisse filtern" hidden></div>
       <div class="navigation" hidden><button class="back" type="button"><ha-icon icon="mdi:arrow-left" aria-hidden="true"></ha-icon>Zurück</button><span class="label"></span><span class="count"></span></div>
@@ -219,7 +267,8 @@ export class SonosWebBridgeSearchCard extends HTMLElement {
       </div></ha-card>`;
     const $ = sel => this.shadowRoot.querySelector(sel);
     this._heading=$('h2'); this._heading.textContent=this._config.title;
-    this._select=$('select'); this._playerField=$('.player-field'); this._input=$('input[type=search]'); this._summary=$('.summary'); this._list=$('.list');
+    this._select=$('select'); this._groupButton=$('.group-current'); this._groupStatus=$('.group-status');
+    this._groupButton.addEventListener('click',()=>this._groupCurrent()); this._resumeButton=$('.resume-current'); this._resumeButton.addEventListener('click',()=>this._groupCurrent(true)); this._playerField=$('.player-field'); this._input=$('input[type=search]'); this._summary=$('.summary'); this._list=$('.list');
     this._filters=$('.filters'); this._navigation=$('.navigation'); this._navLabel=$('.navigation .label'); this._count=$('.count');
     this._source=$('.source'); this._statusLabel=$('.status-label'); this._dot=$('.dot'); this._sessionActions=$('.session-actions'); this._login=$('.login'); this._retry=$('.retry'); this._noticeEl=$('.notice');
     this._nativePanel=$('.native-panel'); this._nativeCheck=$('.native-check'); this._nativeText=$('.native-report'); this._nativeCopy=$('.native-copy');
@@ -250,7 +299,20 @@ export class SonosWebBridgeSearchCard extends HTMLElement {
   _updatePlayers() {
     if (!this._mounted || !this._config) return;
     const states = this._hass?.states ?? {};
-    const options = this._config.entities.map(id => ({id, name: states[id]?.attributes?.friendly_name ?? id, available: Boolean(states[id]) && !['unavailable','unknown'].includes(states[id].state)}));
+    const options = this._config.entities.map(id => ({id, name: states[id]?.attributes?.friendly_name ?? id, available: isAvailable(states[id])}));
+    let plan=null;
+    if (options.length>1) {
+      try { plan=groupPlan(states,this._config.entities); } catch {}
+      options.unshift({id:GROUP_ALL,name:'Alle Lautsprecher',available:Boolean(plan)});
+    }
+    if (this._groupButton) {
+      this._groupButton.hidden=this._player!==GROUP_ALL||!plan||plan.ready;
+      this._groupButton.disabled=Boolean(this._playing);
+      this._resumeButton.hidden=this._player!==GROUP_ALL||!plan||!['paused','playing'].includes(states[plan?.coordinator]?.state);
+      this._resumeButton.disabled=Boolean(this._playing);
+      this._groupStatus.hidden=this._player!==GROUP_ALL;
+      this._groupStatus.textContent=plan?.ready?'Lautsprecher gruppiert':plan?'Werden bei Wiedergabe gruppiert.':'Gruppierung nicht verfügbar oder nicht bestätigt.';
+    }
     const signature = JSON.stringify(options);
     if (signature !== this._playerSignature) {
       this._playerSignature=signature;
@@ -259,7 +321,7 @@ export class SonosWebBridgeSearchCard extends HTMLElement {
       for (const option of options) { const o=node('option','',option.name + (option.available?'':' (nicht verfügbar)')); o.value=option.id; this._select.append(o); }
     }
     this._select.value=this._player;
-    this._select.disabled=!options.length;
+    this._select.disabled=!options.length||this._playing;
     const available=options.some(o=>o.id===this._player && o.available);
     if (available !== this._playerAvailable) { this._playerAvailable=available; this._renderResults(); }
   }
@@ -308,16 +370,43 @@ export class SonosWebBridgeSearchCard extends HTMLElement {
     await running;
     if (id===this._session.searchId && this.isConnected) this._refreshStatus();
   }
+  async _groupCurrent(resume=false) {
+    if (this._player!==GROUP_ALL||!this._playerAvailable||this._playing) return;
+    this._playing=true; this._notice='Lautsprecher werden gruppiert …'; this._noticeError=false; this._updatePlayers(); this._renderResults();
+    const targets=[...this._config.entities]; const id=++this._actionId;
+    try {
+      const coordinator=await ensureGroup(()=>this._hass,targets);
+      if (id!==this._actionId || targets.join()!==this._config.entities.join()) return;
+      if (resume && this._player===GROUP_ALL && ['paused','playing'].includes(this._hass.states[coordinator]?.state)) {
+        await this._hass.callService('media_player','media_play',{entity_id:coordinator});
+        this._notice='Aktuelle Sonos-Wiedergabe angefordert.';
+      } else this._notice='Lautsprecher gruppiert. Der aktuelle Sonos-Inhalt wird geteilt.';
+    } catch { this._notice='Gruppierung nicht bestätigt. Sonos-Verbindung prüfen.'; this._noticeError=true; }
+    finally { if(id===this._actionId) {this._playing=false; this._updatePlayers(); this._renderResults();} }
+  }
   async _play(item) {
-    if (!playable(item) || !this._playerAvailable || this._playing) return;
+    const native=directPlayable(item) && this._hass?.user?.is_admin===true;
+    if ((!playable(item)&&!native) || !this._playerAvailable || this._playing) return;
     const id=++this._actionId; const searchId=this._session.searchId; const navId=this._session.navId; const player=this._player;
-    this._playing=true; this._notice='Wiedergabe wird angefordert …'; this._noticeError=false; this._renderResults();
+    this._playing=true; this._notice='Wiedergabe wird angefordert …'; this._noticeError=false; this._updatePlayers(); this._renderResults();
     try {
       // Standard HA path, same media-source identifier as the native media browser.
-      await this._hass.callService('media_player','play_media',{entity_id:player,media_content_id:item.media_content_id,media_content_type:item.media_content_type || 'audio/aac'});
-      if (id===this._actionId && searchId===this._session.searchId && navId===this._session.navId && player===this._player) this._notice='Wiedergabe an Sonos übergeben.';
-    } catch { if (id===this._actionId && searchId===this._session.searchId && navId===this._session.navId && player===this._player) { this._notice='Wiedergabe fehlgeschlagen. Sonos und Verbindung prüfen.'; this._noticeError=true; } }
-    finally { if (id===this._actionId) { this._playing=false; this._renderResults(); } }
+      const coordinator=player===GROUP_ALL?await ensureGroup(()=>this._hass,[...this._config.entities]):player;
+      if (id!==this._actionId||player!==this._player||searchId!==this._session.searchId||navId!==this._session.navId) return;
+      if (native) {
+        let result; try { result=await requestNativePlay(this._hass,item,coordinator,player===GROUP_ALL?[...this._config.entities]:[player]); } finally { delete item.play_token; }
+        if (id!==this._actionId||searchId!==this._session.searchId||navId!==this._session.navId||player!==this._player) return;
+        if (result?.status==='native_play_confirmed'&&result.playback_verified===true) this._notice='Wiedergabe auf Sonos bestätigt.';
+        else if (result?.status==='native_mapping_unverified') {
+          this._notice='Native Titelübergabe noch nicht bestätigt ('+([0,1,2].includes(result.verified_samples)?result.verified_samples:0)+'/2 Referenzen). Kein Titelwechsel. Bei einem anderen laufenden Sonos-Titel neue Suche starten.';
+          this._noticeError=true;
+        } else { this._notice='Sonos hat die Wiedergabe nicht bestätigt. Kein automatischer Wiederholungsversuch.'; this._noticeError=true; }
+      } else {
+        await this._hass.callService('media_player','play_media',{entity_id:coordinator,media_content_id:item.media_content_id,media_content_type:item.media_content_type || 'audio/aac'});
+        if (id===this._actionId && searchId===this._session.searchId && navId===this._session.navId && player===this._player) this._notice='Wiedergabe an Sonos übergeben.';
+      }
+    } catch { if (id===this._actionId && searchId===this._session.searchId && navId===this._session.navId && player===this._player) { this._notice=native?'Native Wiedergabe nicht bestätigt. Einen Titel in Sonos starten und neu suchen.':'Wiedergabe fehlgeschlagen. Sonos und Verbindung prüfen.'; this._noticeError=true; } }
+    finally { if (id===this._actionId) { this._playing=false; this._updatePlayers(); this._renderResults(); } }
   }
   _nativeEnabled() { return this._config?.native_verify===true && this._hass?.user?.is_admin===true && this._provider==='YouTube Music' && this._status==='on'; }
   _clearNative() { this._nativeId++; this._nativeReport=null; this._nativeBusy=false; }
@@ -325,7 +414,7 @@ export class SonosWebBridgeSearchCard extends HTMLElement {
     if (!this._nativeEnabled() || this._nativeBusy || !this._playerAvailable || !this._session.query) return;
     const id=++this._nativeId; this._nativeBusy=true; this._nativeReport=null; this._renderResults();
     try {
-      const report=await requestNativeCheck(this._hass,this._player,this._session.query);
+      const report=await requestNativeCheck(this._hass,this._player===GROUP_ALL?groupPlan(this._hass.states,this._config.entities).coordinator:this._player,this._session.query);
       if (id===this._nativeId) this._nativeReport=nativeReport(report);
     } catch (error) {
       if (id===this._nativeId) this._nativeReport=nativeReport(error?.body??error?.data??{});
@@ -398,7 +487,7 @@ export class SonosWebBridgeSearchCard extends HTMLElement {
     else if (s.partial) summary=`${items.length} Treffer für „${s.query}“ · Mediathek konnte nicht vollständig geladen werden.`;
     else if (!items.length) summary=`Keine Treffer für „${s.query}“.`;
     else summary=`${items.length} Treffer für „${s.query}“`;
-    if (this._provider==='YouTube Music' && items.length && !s.loading) summary += this._queueEnabled()?' · Queue-Beta: '+items.filter(queueable).length+' verifizierte Track-Referenzen; nur Anhängen.':' · Wiedergabe wird noch geprüft.';
+    if (this._provider==='YouTube Music' && items.length && !s.loading) summary += this._queueEnabled()?' · Queue-Beta: '+items.filter(queueable).length+' verifizierte Track-Referenzen; nur Anhängen.':' · '+items.filter(directPlayable).length+' Titel mit nativer Play-Prüfung.';
     this._summary.textContent=summary; this._summary.hidden=!summary; this._summary.className=`message summary${error?' error':''}`;
     if (this._nativePanel) {
       this._nativePanel.hidden=!(this._nativeEnabled() && s.query && !folder && !s.loading && items.length);
@@ -415,7 +504,7 @@ export class SonosWebBridgeSearchCard extends HTMLElement {
     const scroll=this._list.scrollTop;
     this._list.replaceChildren(); this._list.hidden=!items.length;
     for (const item of items) {
-      const canPlay=playable(item); const canExpand=Boolean(item.can_expand); const canQueue=this._queueEnabled()&&queueable(item);
+      const canPlay=playable(item)||(directPlayable(item)&&this._hass?.user?.is_admin===true); const canExpand=Boolean(item.can_expand); const canQueue=this._queueEnabled()&&queueable(item);
       const row=node('button','item'); row.type='button'; row.dataset.itemId=item.media_content_id;
       const title=String(item.title||'Unbekannter Titel');
       row.disabled=s.browsing||this._queueBusy||(!canExpand&&!canQueue&&(!canPlay||!this._playerAvailable||this._playing));
@@ -425,7 +514,7 @@ export class SonosWebBridgeSearchCard extends HTMLElement {
       if (url) { const img=node('img'); img.alt=''; img.loading='lazy'; img.referrerPolicy='no-referrer'; img.addEventListener('error',()=>img.remove(),{once:true}); img.src=url; art.append(img); }
       const meta=node('span','meta'); const name=node('span','name',title); name.title=title;
       meta.append(name,node('span','kind',CLASSES[item.media_class]||'Musik'));
-      const action=node('span',`action${canPlay?' play':''}`); action.append(icon(canQueue?'mdi:playlist-plus':canPlay?'mdi:play':canExpand?'mdi:chevron-right':'mdi:minus'));
+      const action=node('span',`action${canPlay?' play':''}`); action.append(icon(canQueue?'mdi:playlist-plus':canPlay?'mdi:play':canExpand?'mdi:chevron-right':item.media_class==='track'?'mdi:play-lock':'mdi:minus'));
       row.append(art,meta,action);
       row.addEventListener('click',()=>{ this._notice=''; if (this._queueBusy) return; if (canExpand) { this._clearQueue(); this._list.scrollTop=0; this._session.open(item); } else if (canQueue) this._openQueue(item); else if (canPlay) this._play(item); });
       this._list.append(row);

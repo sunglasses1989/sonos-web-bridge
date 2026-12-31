@@ -1,0 +1,12 @@
+Sonos Web Bridge – 2026-12-31, dev/v0.3.3-native-sonos
+Read DIRECT_PLAY.md, TEST_RESULTS.md, CHANGELOG.md, README.md and source.
+User goal: native YouTube Music search and direct Play from HA (no manual
+queue), both native configured Sonos players as default.
+Baseline ac1caa58cd2e00e0f17965feff0799439a636bbf.
+Implemented: group default, native Play UI, automatically verified conditional
+HLS handoff, one-shot admin tickets. No audio download or service relinking.
+135 Python / 24 JS synthetic tests passed. Chromium runtime unavailable;
+live HA and Sonos not validated. Never present live native playback as done
+until exact target state confirms. See DIRECT_PLAY.md for install/rollback.
+Existing production release v0.3.2 remains unchanged; dev commit not released.
+No private household/account/device identifiers are archived.

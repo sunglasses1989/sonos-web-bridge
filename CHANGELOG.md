@@ -30,3 +30,11 @@
 ## 0.2.22 — übernommener Ausgangsstand
 
 Sonos-only Apple Music, Browserless-Login, Session-Refresh, native Media Source, persönliche Mediathek, inkrementelle Suche, Einzeltrack-Wiedergabe. Vorhandene Dokumentation in `README.md` und `PROJECT_PLAN.md`; genaue Release-Historie zwischen v0.2.3 und v0.2.22 ist im gelieferten Archiv nicht vollständig dokumentiert. Keine rückwirkend erfundenen Releases.
+
+## 0.3.3-dev (unreleased) — 2026-12-31
+
+- Default to all configured Sonos players; verify group membership before
+  dispatch, reuse group coordinator and expose current-content grouping.
+- Separate admin-only native Play ticket and guarded direct handoff with
+  automatic reference observations; no manual queue in default UI.
+- YouTube Music live direct playback still unverified; no stable release.

@@ -1,0 +1,18 @@
+# 2026-12-31: Preferred dashboard solution for YouTube Music.
+# Replace the experimental search card with this built-in HA button.
+# Keep existing native Sonos controls and group synchronization cards.
+# Select the grouped rooms in Sonos Web; this button does not change groups.
+# No Bridge update, restart, custom resource or queue management required.
+# The experimental native playback source is retained in this branch.
+# Home Assistant: https://www.home-assistant.io/dashboards/actions/
+type: button
+name: Sonos Suche
+icon: mdi:magnify
+show_name: true
+show_icon: true
+show_state: false
+tap_action:
+  action: url
+  url_path: https://play.sonos.com/
+hold_action:
+  action: none

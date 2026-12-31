@@ -94,7 +94,8 @@ test('queue beta opt-in is explicit, and only opaque server tokens allow a prepa
   const calls=[];const hass={callApi:async(...args)=>{calls.push(args);return {}}};
   const item={media_content_id:source+'youtube_music/track/synthetic',media_class:'track',queue_token:'a'.repeat(43),can_play:false};
   assert.equal(normalizeConfig({}).queue_beta,false);
-  assert.equal(normalizeConfig({queue_beta:true}).queue_beta,true);
+  assert.equal(normalizeConfig({queue_beta:true}).queue_beta,false);
+  assert.equal(normalizeConfig({queue_beta:true,native_verify:false}).queue_beta,true);
   assert.equal(queueable(item),true);
   assert.equal(playable(item),false);
   assert.equal(queueable({...item,queue_token:'fake'}),false);
@@ -146,6 +147,81 @@ test('native check uses selected player and query, and filters report fields', a
   assert.equal(calls.length,1);
   assert.deepEqual(nativeReport({status:'object_mapping_matched',matched_tracks:1,playback_verified:false,uri:'PRIVATE',object_mapping:'exact'}),{status:'object_mapping_matched',matched_tracks:1,playback_verified:false,object_mapping:'exact'});
   assert.deepEqual(nativeReport({status:'PRIVATE',extension:'PRIVATE'}),{status:'request_failed'});
-  assert.equal(normalizeConfig({queue_beta:true}).native_verify,true);
+  assert.equal(normalizeConfig({queue_beta:true}).native_verify,false);
+  assert.equal(normalizeConfig({native_verify:true}).native_verify,true);
   assert.equal(normalizeConfig({native_verify:false}).native_verify,false);
+});
+
+const {groupPlan, ensureGroup, GROUP_ALL, SonosWebBridgeSearchCard}=await import('../custom_components/sonos_web_bridge/static/sonos-search-card.js');
+const A='media_player.room_a',B='media_player.room_b',C='media_player.room_c';
+const player=(state,members)=>({state,attributes:{group_members:members}});
+test('default group mode is enabled; manual queue and diagnostic UI are opt-in',()=>{
+  const c=normalizeConfig({entities:[A,B]});
+  assert.equal(c.group_all,true);assert.equal(c.native_verify,false);assert.equal(c.queue_beta,false);
+  assert.equal(normalizeConfig({entities:[A,B],group_all:false}).group_all,false);
+});
+test('already grouped players use real coordinator and do not issue a join',async()=>{
+  const states={[A]:player('playing',[B,A]),[B]:player('playing',[B,A])};
+  assert.deepEqual(groupPlan(states,[A,B]),{coordinator:B,members:[],ready:true});
+  const hass={states,callService:()=>assert.fail('unexpected join')};
+  assert.equal(await ensureGroup(()=>hass,[A,B]),B);
+});
+test('group joins once, uses playing leader and waits for confirmation',async()=>{
+  const calls=[];const hass={states:{[A]:player('idle',[A]),[B]:player('playing',[B])},callService:async(...args)=>calls.push(args)};
+  let waits=0;
+  const result=await ensureGroup(()=>hass,[A,B],async()=>{waits++;hass.states={[A]:player('playing',[B,A]),[B]:player('playing',[B,A])};});
+  assert.equal(result,B);assert.equal(waits,1);
+  assert.deepEqual(calls,[['media_player','join',{entity_id:B,group_members:[A]}]]);
+});
+test('group rejects unavailable, absent, contradictory and outsider members',()=>{
+  for(const states of [
+    {[A]:player('idle',[A]),[B]:player('unavailable',[B])},
+    {[A]:player('idle',[A]),[B]:{state:'idle',attributes:{}}},
+    {[A]:player('idle',[A,B]),[B]:player('idle',[B])},
+    {[A]:player('idle',[A,C]),[B]:player('idle',[B])}
+  ]) assert.throws(()=>groupPlan(states,[A,B]));
+});
+test('join not confirmed never triggers a retry or playback',async()=>{
+  const calls=[];const hass={states:{[A]:player('idle',[A]),[B]:player('idle',[B])},callService:async(...args)=>calls.push(args)};
+  await assert.rejects(ensureGroup(()=>hass,[A,B],async()=>{}),/group_not_confirmed/);
+  assert.equal(calls.length,1);assert.equal(calls[0][1],'join');
+});
+test('existing playable result dispatched once to actual group coordinator',async()=>{
+  const calls=[];const card=Object.create(SonosWebBridgeSearchCard.prototype);
+  Object.assign(card,{_config:{entities:[A,B]},_hass:{states:{[A]:player('playing',[B,A]),[B]:player('playing',[B,A])},callService:async(...args)=>calls.push(args)},_player:GROUP_ALL,_playerAvailable:true,_playing:false,_actionId:0,_session:{searchId:1,navId:1},_renderResults:()=>{},_updatePlayers:()=>{}});
+  await card._play(track('synthetic'));
+  assert.deepEqual(calls,[['media_player','play_media',{entity_id:B,media_content_id:source+'track/synthetic',media_content_type:'audio/aac'}]]);
+  await card._play({media_content_id:source+'youtube_music/track/synthetic',can_play:false});
+  assert.equal(calls.length,1);
+  await card._groupCurrent(true);
+  assert.deepEqual(calls[1],['media_player','media_play',{entity_id:B}]);
+});
+
+test('native Play uses a separate opaque token and exact requested group, never a queue path',async()=>{
+  const {requestNativePlay,directPlayable}=await import('../custom_components/sonos_web_bridge/static/sonos-search-card.js');
+  const item={media_content_id:source+'youtube_music/track/synthetic',media_class:'track',play_token:'a'.repeat(43),can_play:false};
+  const calls=[];
+  const hass={user:{is_admin:true},callApi:async(...args)=>{calls.push(args);return {status:'native_mapping_unverified',verified_samples:1};}};
+  assert.equal(directPlayable(item),true);
+  assert.equal(directPlayable({...item,play_token:'wrong'}),false);
+  await requestCardAPI(hass,searchRequest('synthetic'),false,true);
+  assert.match(calls[0][1],/direct_play=1/);
+  assert.doesNotMatch(calls[0][1],/queue_beta/);
+  await requestNativePlay(hass,item,B,[A,B]);
+  assert.deepEqual(calls[1],['POST','sonos_web_bridge/native_play',{track_token:'a'.repeat(43),entity_id:B,group_members:[A,B]}]);
+  await assert.rejects(requestNativePlay({...hass,user:{is_admin:false}},item,B,[A,B]));
+  assert.equal(calls.length,2);
+});
+
+test('native card Play refuses fallback or automatic retry when mapping is not verified',async()=>{
+  const calls=[];
+  const item={media_content_id:source+'youtube_music/track/synthetic',media_class:'track',play_token:'b'.repeat(43),can_play:false};
+  const card=Object.create(SonosWebBridgeSearchCard.prototype);
+  Object.assign(card,{_config:{entities:[A,B]},_hass:{user:{is_admin:true},states:{[A]:player('playing',[B,A]),[B]:player('playing',[B,A])},callApi:async(...args)=>{calls.push(args);return {status:'native_mapping_unverified',verified_samples:1};},callService:()=>assert.fail('unexpected playback service')},_player:GROUP_ALL,_playerAvailable:true,_playing:false,_actionId:0,_session:{searchId:1,navId:1},_renderResults:()=>{},_updatePlayers:()=>{}});
+  await card._play(item);
+  assert.match(card._notice,/1\/2/);
+  assert.equal(card._noticeError,true);
+  assert.equal(item.play_token,undefined);
+  await card._play(item);
+  assert.equal(calls.length,1);
 });

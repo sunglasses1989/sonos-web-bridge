@@ -16,10 +16,10 @@ const playlist={media_content_id:prefix+'apple_music/library/resource/playlist',
 window.calls=[];window.connected=false;window.finishLibrary=null;
 const card=document.querySelector('sonos-web-bridge-search-card');
 card.setConfig({entities:['media_player.room_a','media_player.room_b']});
-card.hass={states:{'media_player.room_a':{state:'idle',attributes:{friendly_name:'Wohnzimmer'}},'media_player.room_b':{state:'idle',attributes:{friendly_name:'Büro'}}},
+card.hass={states:{'media_player.room_a':{state:'idle',attributes:{friendly_name:'Wohnzimmer',group_members:['media_player.room_a']}},'media_player.room_b':{state:'idle',attributes:{friendly_name:'Büro',group_members:['media_player.room_b']}}},
 callApi:async(method,url,body)=>{window.calls.push({method,url,body});if(method==='POST'){window.connected=true;return {authenticated:true,provider:'apple_music'};}if(url==='sonos_web_bridge/status')return {authenticated:window.connected,provider:'apple_music'};const u=new URL(url,'https://example.invalid/api/');if(u.pathname.endsWith('/card/browse'))return {title:'Beispielalbum',children:[track('nested','Albumtitel')]};if(u.searchParams.get('personal')==='1')return new Promise(resolve=>{window.finishLibrary=()=>resolve({result:[track('1','Beispieltitel'),track('2','Mediathektitel')]});});return {result:[track('1','Beispieltitel'),album,artist,playlist]};},
 callWS:async()=>{throw Error('unknown_command');},
-callService:async(domain,service,data)=>{window.calls.push({domain,service,data});}};
+callService:async(domain,service,data)=>{window.calls.push({domain,service,data});if(service==='join'){const members=[data.entity_id,...data.group_members];const hass=card._hass;for(const id of members)hass.states[id].attributes.group_members=members;card.hass=hass;}}};
 window.cardReady=true;
 </script></html>`;
 test('card works inline in Chromium: login, search, incremental results, filter, browse, play',async()=>{
@@ -32,6 +32,11 @@ test('card works inline in Chromium: login, search, incremental results, filter,
     await page.goto(`http://127.0.0.1:${server.address().port}`);await page.waitForFunction(()=>window.cardReady);
     const card=page.locator('sonos-web-bridge-search-card');
     await card.getByRole('button',{name:'Sonos anmelden'}).click();await card.getByText('Verbunden',{exact:true}).waitFor();
+    assert.equal(await card.getByRole('combobox').inputValue(),'__all_sonos__');
+    await card.getByRole('button',{name:'Lautsprecher jetzt gruppieren'}).click();
+    await card.getByText('Lautsprecher gruppiert',{exact:true}).waitFor();
+    const join=await page.evaluate(()=>window.calls.find(c=>c.service==='join'));
+    assert.deepEqual(join,{domain:'media_player',service:'join',data:{entity_id:'media_player.room_a',group_members:['media_player.room_b']}});
     const input=card.getByRole('searchbox');await input.fill('Beispiel');await input.press('Enter');
     await card.getByRole('button',{name:'Abspielen: Beispieltitel'}).waitFor();
     assert.equal(await card.locator('.item').count(),4);
@@ -39,10 +44,10 @@ test('card works inline in Chromium: login, search, incremental results, filter,
     await card.getByRole('button',{name:'Abspielen: Mediathektitel'}).waitFor();assert.equal(await card.locator('.item').count(),5);
     await card.getByRole('button',{name:'Alben',exact:true}).click();assert.equal(await card.locator('.item').count(),1);
     await card.getByRole('button',{name:'Öffnen: Beispielalbum'}).click();await card.getByRole('button',{name:'Abspielen: Albumtitel'}).waitFor();
-    await card.getByRole('combobox').selectOption('media_player.room_b');await card.getByRole('button',{name:'Abspielen: Albumtitel'}).click();
+    await card.getByRole('button',{name:'Abspielen: Albumtitel'}).click();
     await card.getByText('Wiedergabe an Sonos übergeben.').waitFor();
     const call=await page.evaluate(()=>window.calls.find(c=>c.service==='play_media'));
-    assert.deepEqual(call,{domain:'media_player',service:'play_media',data:{entity_id:'media_player.room_b',media_content_id:'media-source://sonos_web_bridge/track/nested',media_content_type:'audio/aac'}});
+    assert.deepEqual(call,{domain:'media_player',service:'play_media',data:{entity_id:'media_player.room_a',media_content_id:'media-source://sonos_web_bridge/track/nested',media_content_type:'audio/aac'}});
     await card.getByRole('button',{name:'Zurück'}).click();await card.getByRole('button',{name:'Alle',exact:true}).click();assert.equal(await card.locator('.item').count(),5);
     assert.equal(page.context().pages().length,1);assert.equal(await page.locator('iframe').count(),0);
     assert.deepEqual(errors,[]);
